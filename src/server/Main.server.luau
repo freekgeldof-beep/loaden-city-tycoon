@@ -6,7 +6,14 @@ local DataStoreService = game:GetService("DataStoreService")
 local Lighting = game:GetService("Lighting")
 
 local Config = require(ReplicatedStorage.Shared.Config)
-local store = DataStoreService:GetDataStore("LoadenCityTycoonV2")
+-- In een niet-gepubliceerde place geeft GetDataStore een fout; dan spelen we zonder opslaan.
+local storeOk, store = pcall(function()
+	return DataStoreService:GetDataStore("LoadenCityTycoonV2")
+end)
+if not storeOk then
+	store = nil
+	warn("Opslaan staat uit (publiceer de place en zet API-toegang aan om op te slaan)")
+end
 
 -- Remotes -------------------------------------------------------------------
 local remotes = Instance.new("Folder")
@@ -81,7 +88,7 @@ type State = {
 	home: Vector3,
 	parcels: { [string]: Part },
 	parcelCount: number,
-	list: { any }, -- gebouwen: { id, gx, gz, def, model }
+	list: { any }, -- gebouwen: { id, gx, gz, def, model, income }
 	occ: { [string]: any }, -- vakje -> gebouw
 	cur: Instance,
 	lastAct: number,
@@ -379,29 +386,77 @@ local function buildModel(s: State, def, gx: number, gz: number)
 	end
 end
 
-local function addBuilding(s: State, def, gx: number, gz: number)
+-- Buren-bonus ---------------------------------------------------------------------
+local function updateRec(s: State, rec)
+	local mult = Config.NeighborEffects(rec.def, rec.gx, rec.gz, function(x, z)
+		return s.occ[key(x, z)]
+	end)
+	rec.income = Config.BonusIncome(rec.def.income, mult)
+	rec.model:SetAttribute("Bonus", mult)
+end
+
+local function sumIncome(s: State)
+	local total = 0
+	for _, rec in s.list do
+		total += rec.income
+	end
+	s.income = math.floor(total * 10 + 0.5) / 10
+end
+
+-- Alle gebouwen opnieuw uitrekenen (na het laden).
+local function recalc(s: State)
+	for _, rec in s.list do
+		updateRec(s, rec)
+	end
+	sumIncome(s)
+end
+
+-- Alleen de gebouwen rond een plek opnieuw uitrekenen (na bouwen of slopen).
+local function recalcNear(s: State, def, gx: number, gz: number)
+	local r = Config.NeighborMaxRange
+	local done = {}
+	for x = gx - r, gx + def.cells[1] - 1 + r do
+		for z = gz - r, gz + def.cells[2] - 1 + r do
+			local rec = s.occ[key(x, z)]
+			if rec and not done[rec] then
+				done[rec] = true
+				updateRec(s, rec)
+			end
+		end
+	end
+	sumIncome(s)
+end
+
+local function addBuilding(s: State, def, gx: number, gz: number, skipRecalc: boolean?)
 	local model = Instance.new("Model")
 	model.Name = def.name
+	-- De client gebruikt deze attributen om de buren-bonus vooraf te tonen
+	model:SetAttribute("BuildingId", def.id)
+	model:SetAttribute("GX", gx)
+	model:SetAttribute("GZ", gz)
 	model.Parent = s.folder
 	s.cur = model
 	buildModel(s, def, gx, gz)
 	s.cur = s.folder
 
-	local rec = { id = def.id, gx = gx, gz = gz, def = def, model = model }
+	local rec = { id = def.id, gx = gx, gz = gz, def = def, model = model, income = def.income }
 	for x = gx, gx + def.cells[1] - 1 do
 		for z = gz, gz + def.cells[2] - 1 do
 			s.occ[key(x, z)] = rec
 		end
 	end
-	s.income += def.income
 	s.pop += def.pop
 	table.insert(s.list, rec)
+	if not skipRecalc then
+		recalcNear(s, def, gx, gz)
+	end
+	return rec
 end
 
 -- Opslaan -----------------------------------------------------------------------
 local function save(player: Player)
 	local s = states[player]
-	if not s or not s.loaded then
+	if not s or not s.loaded or not store then
 		return
 	end
 	local parcelList = {}
@@ -453,9 +508,12 @@ local function setup(player: Player)
 	states[player] = s
 
 	-- Opgeslagen voortgang laden
-	local ok, data = pcall(function()
-		return store:GetAsync(tostring(player.UserId))
-	end)
+	local ok, data = false, nil
+	if store then
+		ok, data = pcall(function()
+			return store:GetAsync(tostring(player.UserId))
+		end)
+	end
 	if ok and typeof(data) == "table" then
 		s.coins = tonumber(data.coins) or s.coins
 		for _, p in data.parcels or {} do
@@ -486,9 +544,10 @@ local function setup(player: Player)
 		for _, b in data.buildings or {} do
 			local def = type(b) == "table" and Config.ById[b.id]
 			if def and isInt(b.gx) and isInt(b.gz) and footprintOk(s, def, b.gx, b.gz) then
-				addBuilding(s, def, b.gx, b.gz)
+				addBuilding(s, def, b.gx, b.gz, true)
 			end
 		end
+		recalc(s)
 	end
 	s.loaded = ok -- bij een DataStore-fout niet overschrijven
 
@@ -540,8 +599,15 @@ placeFn.OnServerInvoke = function(player, id, worldPos)
 		return false, why
 	end
 	s.coins -= def.cost
-	addBuilding(s, def, gx, gz)
+	local rec = addBuilding(s, def, gx, gz)
 	push(player, s)
+	local mult = rec.model:GetAttribute("Bonus") or 1
+	local pct = math.floor((mult - 1) * 100 + 0.5)
+	if pct > 0 then
+		return true, def.name .. " gebouwd! Buren-bonus +" .. pct .. "%"
+	elseif pct < 0 then
+		return true, def.name .. " gebouwd, maar buren kosten " .. pct .. "%"
+	end
 	return true, def.name .. " gebouwd!"
 end
 
@@ -564,12 +630,12 @@ demolishFn.OnServerInvoke = function(player, worldPos)
 			s.occ[key(x, z)] = nil
 		end
 	end
-	s.income -= def.income
 	s.pop -= def.pop
 	local refund = math.floor(def.cost * 0.5)
 	s.coins += refund
 	rec.model:Destroy()
 	table.remove(s.list, table.find(s.list, rec))
+	recalcNear(s, def, rec.gx, rec.gz)
 	push(player, s)
 	return true, def.name .. " gesloopt (+" .. refund .. ")"
 end
@@ -610,7 +676,7 @@ task.spawn(function()
 	while true do
 		task.wait(1)
 		for player, s in states do
-			s.coins += s.income
+			s.coins = math.floor((s.coins + s.income) * 10 + 0.5) / 10 -- inkomen kan 0,1 munt zijn
 			push(player, s) -- ook zonder inkomen: zo krijgt een nieuwe client altijd zijn status
 		end
 	end

@@ -8,6 +8,14 @@ Begin met een klein perceel en bouw het uit tot een metropool.
 - Kies een gebouw onderin, beweeg de muis over je land en klik om te bouwen. `Q` of `X` annuleert.
 - Elk gebouw levert elke seconde munten op. Huizen en flats brengen inwoners.
 - Met meer inwoners stijgt je stad: Gehucht, Dorp, Stad, Grote stad, Metropool. Elk niveau ontgrendelt nieuwe gebouwen (1000 verschillende gebouwen: 40 soorten in 25 uitvoeringen, in 7 categorieën).
+- **Buren-bonus**: waar je bouwt telt. Een gebouw verdient meer of minder door wat ernaast staat (elke regel telt één keer per gebouw):
+  - Parkje naast een woning: woning +50%.
+  - Flat of Woontoren naast een Bakkerij of Café: winkel +30%.
+  - Industrie (boerderij, magazijn, recycling, kerncentrale) naast een woning: woning −25%.
+  - Kerkje binnen 2 vakjes van een woning: woning +15%.
+  - Politiebureau of Brandweerkazerne binnen 2 vakjes: elk gebouw +20% (allebei samen +40%).
+  - Tijdens het bouwen zie je boven het spookgebouw de bonus. Buren die helpen worden groen, buren die hinderen rood.
+  - De regels staan in `Config.NeighborRules` in `src/shared/Config.luau`.
 - Met "Land kopen" koop je een stuk land naast je eigen stad, in elke richting. Hoe meer land je hebt, hoe duurder het volgende stuk.
 - Met "Slopen" breek je een gebouw af en krijg je de helft van de prijs terug.
 - Je loopt vrij rond in de wereld en ziet de steden van andere spelers.

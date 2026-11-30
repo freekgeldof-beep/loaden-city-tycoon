@@ -21,6 +21,9 @@ local selected = nil
 local ghost: Part? = nil
 local buttons = {} -- knoppen van de getoonde categorie
 local activeCat = 1
+local infoGui: BillboardGui? = nil -- tekstje boven het spookgebouw (buren-bonus)
+local infoLabel: TextLabel? = nil
+local lastPreview = ""
 
 local function fmt(n: number): string
 	if n >= 1e9 then
@@ -29,6 +32,8 @@ local function fmt(n: number): string
 		return string.format("%.1fM", n / 1e6)
 	elseif n >= 1e4 then
 		return string.format("%.1fK", n / 1e3)
+	elseif n < 100 and n ~= math.floor(n) then
+		return string.format("%.1f", n) -- bijv. 1.5 per seconde door buren-bonus
 	end
 	return tostring(math.floor(n))
 end
@@ -174,6 +179,7 @@ local function clearGhost()
 		ghost:Destroy()
 		ghost = nil
 	end
+	infoGui, infoLabel, lastPreview = nil, nil, ""
 	mode, selected = nil, nil
 	mouse.TargetFilter = nil
 end
@@ -288,7 +294,7 @@ for i, name in Config.Categories do
 end
 showCategory(1)
 
-remotes.State.OnClientEvent:Connect(function(newState)
+remotes:WaitForChild("State").OnClientEvent:Connect(function(newState)
 	state = newState
 	refreshUI()
 end)
@@ -324,6 +330,154 @@ end
 local GREEN = Color3.fromRGB(80, 255, 120)
 local RED = Color3.fromRGB(255, 80, 80)
 
+-- Buren-bonus vooraf tonen ----------------------------------------------------------
+-- We lezen de eigen gebouwen uit de wereld (attributen die de server zet).
+local occCache = nil
+local watchedFolder = nil
+
+local function myFolder()
+	local f = workspace:FindFirstChild("Stad_" .. player.Name)
+	if f and f ~= watchedFolder then
+		watchedFolder = f
+		occCache = nil
+		f.ChildAdded:Connect(function()
+			occCache = nil
+		end)
+		f.ChildRemoved:Connect(function()
+			occCache = nil
+		end)
+	end
+	return f
+end
+
+local function getOcc()
+	local f = myFolder()
+	if occCache then
+		return occCache
+	end
+	local occ = {}
+	if f then
+		for _, m in f:GetChildren() do
+			local def = Config.ById[m:GetAttribute("BuildingId") or ""]
+			local gx, gz = m:GetAttribute("GX"), m:GetAttribute("GZ")
+			if def and gx and gz then
+				local rec = { def = def, gx = gx, gz = gz, model = m }
+				for x = gx, gx + def.cells[1] - 1 do
+					for z = gz, gz + def.cells[2] - 1 do
+						occ[x .. "," .. z] = rec
+					end
+				end
+			end
+		end
+	end
+	occCache = occ
+	return occ
+end
+
+local function lookup(x: number, z: number)
+	return getOcc()[x .. "," .. z]
+end
+
+
+local function pctText(b: number): string
+	local pct = math.floor(b * 100 + 0.5)
+	return (pct >= 0 and "+" or "") .. pct .. "%"
+end
+
+local function clearHighlights()
+	if ghost then
+		for _, h in ghost:GetChildren() do
+			if h:IsA("Highlight") then
+				h:Destroy()
+			end
+		end
+	end
+end
+
+local function highlight(model: Instance, good: boolean)
+	if not ghost then
+		return
+	end
+	local h = Instance.new("Highlight")
+	h.Adornee = model
+	h.FillColor = good and GREEN or RED
+	h.OutlineColor = good and GREEN or RED
+	h.FillTransparency = 0.6
+	h.DepthMode = Enum.HighlightDepthMode.Occluded
+	h.Parent = ghost
+end
+
+local function updatePreview(def, gx: number, gz: number)
+	-- Alleen opnieuw rekenen als de plek verandert of er iets gebouwd/gesloopt is
+	local k = def.id .. ":" .. gx .. "," .. gz
+	if k == lastPreview and occCache then
+		return
+	end
+	if not infoGui and ghost then
+		local bg = Instance.new("BillboardGui")
+		bg.Size = UDim2.fromOffset(240, 90)
+		bg.AlwaysOnTop = true
+		bg.LightInfluence = 0
+		bg.Parent = ghost
+		local l = Instance.new("TextLabel")
+		l.Size = UDim2.fromScale(1, 1)
+		l.BackgroundTransparency = 1
+		l.Font = Enum.Font.FredokaOne
+		l.TextSize = 16
+		l.TextColor3 = Color3.new(1, 1, 1)
+		l.TextStrokeTransparency = 0
+		l.TextWrapped = true
+		l.TextYAlignment = Enum.TextYAlignment.Bottom
+		l.Parent = bg
+		infoGui, infoLabel = bg, l
+	end
+	if not (infoGui and infoLabel) then
+		return
+	end
+	infoGui.StudsOffset = Vector3.new(0, def.height / 2 + 4, 0)
+	clearHighlights()
+	getOcc()
+	lastPreview = k
+
+	local mult, found = Config.NeighborEffects(def, gx, gz, lookup)
+	local lines = {}
+	local shown = 0
+	for _, f in found do
+		table.insert(lines, pctText(f.regel.bonus) .. " " .. f.regel.naam)
+		if shown < 15 then
+			highlight(f.bron.model, f.regel.bonus > 0)
+			shown += 1
+		end
+	end
+	local helps, hurts = 0, 0
+	for _, t in Config.NeighborTargets(def, gx, gz, lookup) do
+		if t.regel.bonus > 0 then
+			helps += 1
+		else
+			hurts += 1
+		end
+		if shown < 25 then
+			highlight(t.doel.model, t.regel.bonus > 0)
+			shown += 1
+		end
+	end
+	if helps > 0 then
+		table.insert(lines, "Helpt " .. helps .. " buur" .. (helps > 1 and "gebouwen" or "gebouw"))
+	end
+	if hurts > 0 then
+		table.insert(lines, "Hindert " .. hurts .. " buur" .. (hurts > 1 and "gebouwen" or "gebouw"))
+	end
+	if #lines == 0 then
+		infoLabel.Text = ""
+		return
+	end
+	if def.income > 0 and #found > 0 then
+		table.insert(lines, 1, "Inkomen " .. pctText(mult - 1) .. " (+" .. fmt(Config.BonusIncome(def.income, mult)) .. "/s)")
+	end
+	infoLabel.Text = table.concat(lines, "\n")
+	infoLabel.TextColor3 = mult > 1 and GREEN or (mult < 1 and RED or Color3.new(1, 1, 1))
+end
+
 RunService.RenderStepped:Connect(function()
 	if not (ghost and state) then
 		return
@@ -339,6 +493,7 @@ RunService.RenderStepped:Connect(function()
 		local gx, gz = Config.SnapCell(def, p.X, p.Z)
 		ghost.Position = Vector3.new((gx + def.cells[1] / 2) * cs, def.height / 2 + 0.2, (gz + def.cells[2] / 2) * cs)
 		ghost.Color = (footprintOwned(def, gx, gz) and state.coins >= def.cost) and GREEN or RED
+		updatePreview(def, gx, gz)
 	elseif mode == "demolish" then
 		local gx, gz = math.floor(p.X / cs), math.floor(p.Z / cs)
 		ghost.Position = Vector3.new((gx + 0.5) * cs, 3.2, (gz + 0.5) * cs)
@@ -356,11 +511,11 @@ UserInputService.InputBegan:Connect(function(input, processed)
 		local p = mouse.Hit.Position
 		local ok, msg
 		if mode == "land" then
-			ok, msg = remotes.Buy:InvokeServer(Config.SnapParcel(p.X), Config.SnapParcel(p.Z))
+			ok, msg = remotes:WaitForChild("Buy"):InvokeServer(Config.SnapParcel(p.X), Config.SnapParcel(p.Z))
 		elseif mode == "build" and selected then
-			ok, msg = remotes.Place:InvokeServer(selected.id, p)
+			ok, msg = remotes:WaitForChild("Place"):InvokeServer(selected.id, p)
 		elseif mode == "demolish" then
-			ok, msg = remotes.Demolish:InvokeServer(p)
+			ok, msg = remotes:WaitForChild("Demolish"):InvokeServer(p)
 		end
 		if msg then
 			showToast(msg, ok)
