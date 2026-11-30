@@ -17,8 +17,8 @@ local CS = Config.CellSize
 local SNELHEID = 14 -- studs per seconde
 local BAAN = 1.7 -- we rijden rechts: zoveel studs naast het midden van de weg
 local WEGHOOGTE = 0.6 -- bovenkant van het asfalt
-local MAX = 12 -- nooit meer auto's dan dit
-local WEG_PER_AUTO = 10 -- per 10 stukken weg mag er een auto bij
+local MAX = 30 -- nooit meer auto's dan dit
+local WEG_PER_AUTO = 3 -- per 3 stukken weg mag er een auto bij
 
 local DIRS = { Vector3.new(1, 0, 0), Vector3.new(-1, 0, 0), Vector3.new(0, 0, 1), Vector3.new(0, 0, -1) }
 
@@ -85,19 +85,12 @@ local function maakAuto()
 	local model, kleurNr = Autos.Kies()
 	local auto = { parts = {}, offsets = {}, base = {}, model = model, kleurNr = kleurNr }
 	for i, o in Autos.Onderdelen(model, Autos.Kleur(kleurNr)) do
-		local p = Instance.new(o[1]) :: BasePart
-		p.Name = o[2]
+		local p = Autos.MaakBlok(o)
 		p.Anchored = true
 		p.CanCollide = false
 		p.CanQuery = false
 		p.CanTouch = false
 		p.CastShadow = i <= 2
-		p.Size = o[3]
-		p.Color = o[5]
-		p.Material = o[6]
-		if o[8] then
-			(p :: Part).Shape = o[8]
-		end
 		p.Transparency = 1 -- eerst onzichtbaar, daarna langzaam tevoorschijn
 		p.Parent = carFolder
 		table.insert(auto.parts, p)
@@ -152,7 +145,15 @@ local function nieuweAuto()
 				table.insert(buren, d)
 			end
 		end
-		if #buren > 0 then
+		local midden = Vector3.new((c.X + 0.5) * CS, WEGHOOGTE, (c.Z + 0.5) * CS)
+		local bezet = false
+		for _, b in autos do
+			if b.cf and (b.cf.Position - midden).Magnitude < 7 then
+				bezet = true
+				break
+			end
+		end
+		if #buren > 0 and not bezet then
 			local binnen = buren[math.random(#buren)]
 			local uit = kiesRichting(c.X, c.Z, binnen)
 			if uit then
@@ -190,10 +191,10 @@ RunService.Heartbeat:Connect(function(dt)
 	if vuil then
 		wegenLezen()
 	end
-	local doel = #wegLijst >= 4 and math.min(MAX, math.ceil(#wegLijst / WEG_PER_AUTO)) or 0
+	local doel = #wegLijst >= 2 and math.min(MAX, math.ceil(#wegLijst / WEG_PER_AUTO)) or 0
 	volgende -= dt
 	if volgende <= 0 then
-		volgende = 1.5 + math.random() * 3 -- af en toe een nieuwe auto
+		volgende = 0.3 + math.random() * 0.6 -- regelmatig een nieuwe auto
 		if #autos < doel then
 			nieuweAuto()
 		end
@@ -220,6 +221,16 @@ RunService.Heartbeat:Connect(function(dt)
 		if not wacht and mijnPlek and a.cf then
 			local voor = a.cf.Position + a.cf.LookVector * 4
 			wacht = (Vector3.new(mijnPlek.X, voor.Y, mijnPlek.Z) - voor).Magnitude < 4.5
+		end
+		-- Rijdt er vlak voor ons een auto dezelfde kant op? Dan even wachten (geen botsingen).
+		if not wacht and a.cf and not a.weg then
+			local voor = a.cf.Position + a.cf.LookVector * 5
+			for _, b in autos do
+				if b ~= a and b.cf and not b.weg and (b.cf.Position - voor).Magnitude < 3.2 and b.cf.LookVector:Dot(a.cf.LookVector) > 0.3 then
+					wacht = true
+					break
+				end
+			end
 		end
 		if (not a.weg or a.zicht > 0) and not wacht then
 			a.t += SNELHEID * dt / lengte

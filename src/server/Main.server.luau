@@ -585,16 +585,8 @@ local function maakAuto(s: State, cf: CFrame, kleur: Color3, merk: string, soort
 	model:SetAttribute("Lengte", Autos.Lengte(merk))
 	local root: BasePart
 	for i, o in Autos.Onderdelen(merk, kleur) do
-		local p = Instance.new(o[1]) :: BasePart
-		p.Name = o[2]
-		p.Size = o[3]
+		local p = Autos.MaakBlok(o)
 		p.CFrame = cf * o[4]
-		p.Color = o[5]
-		p.Material = o[6]
-		p.Transparency = o[7]
-		if o[8] then
-			(p :: Part).Shape = o[8]
-		end
 		p.CastShadow = i <= 2
 		p.CanCollide = false
 		p.CanTouch = false
@@ -1198,7 +1190,7 @@ buyFn.OnServerInvoke = function(player, px, pz)
 end
 
 -- Geparkeerde auto's ------------------------------------------------------------------
--- Naast je wegen staan een paar auto's op een oprit. Hoe meer weg, hoe meer auto's (max 4).
+-- Naast je wegen staan een paar auto's op een oprit. Hoe meer weg, hoe meer auto's (max 8).
 local function parkeerPlek(s: State): CFrame?
 	local cs = Config.CellSize
 	local wegen = {}
@@ -1248,7 +1240,7 @@ task.spawn(function()
 					geparkeerd += 1
 				end
 			end
-			if wegen > 0 and geparkeerd < math.min(4, 1 + wegen // 15) then
+			if wegen > 0 and geparkeerd < math.min(8, 1 + wegen // 8) then
 				local cf = parkeerPlek(s)
 				if cf then
 					local merk, kleur = Autos.Kies()

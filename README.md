@@ -26,7 +26,7 @@ Begin met een klein perceel en bouw het uit tot een metropool.
 - Met "Slopen" breek je een gebouw af en krijg je de helft van de prijs terug.
 - **Landschap**: elke stad ligt in een eigen dal met heuvels eromheen, een rivier en een meertje met strand. Op land en strand kun je bouwen. Land met heuvels kun je niet kopen.
 - **Bruggen**: een weg over water wordt vanzelf een brug (50 munten per stuk in plaats van 10). Tijdens het slepen is een brugstuk blauw.
-- **Verkeer**: af en toe rijden er auto's en busjes over je wegen. Hoe meer weg, hoe meer verkeer (maximaal 12).
+- **Verkeer**: er rijden auto's over je wegen: hatchbacks, sedans, SUV's, sportauto's, busjes, taxi's, ijscowagens en pizzabusjes. Ongeveer één auto per 3 stukken weg (maximaal 30). Ga voor een auto staan en vraag of je mag rijden, of stap in een geparkeerde auto (E). Springen = uitstappen.
 - Je loopt vrij rond in de wereld en ziet de steden van andere spelers.
 - Voortgang wordt automatisch opgeslagen (DataStore).
 

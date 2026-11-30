@@ -255,7 +255,8 @@ local function stuk(gx0: number, gz0: number, n: number, bomen: Instance)
 			end
 			for k = 1, LAGEN do
 				local yb = ONDER + (k - 1) * 4
-				local vol = clamp((top - yb) / 4, 0, 1)
+				-- Roblox laat het oppervlak van vast terrein 2 studs hoger zien dan de vulling; daarom top - 2
+				local vol = clamp((top - 2 - yb) / 4, 0, 1)
 				if vol > 0 then
 					mx[k][vz], ox[k][vz] = mat, vol
 				elseif soort == "water" and yb < Landschap.WaterY then
