@@ -172,6 +172,31 @@ gridLayout.CellPadding = UDim2.fromOffset(8, 8)
 gridLayout.SortOrder = Enum.SortOrder.LayoutOrder
 gridLayout.Parent = grid
 
+-- Knop om een gebouw te draaien (ook met de R-toets). Alleen zichtbaar tijdens het bouwen.
+local DRAAI_STAPPEN = { "auto", 0, 3, 1, 2 } -- automatisch, dan met de klok mee
+local DRAAI_PIJL = { [0] = "↑", [3] = "→", [1] = "↓", [2] = "←" }
+local draaiStap = 1
+local rotateButton = button(gui, UDim2.fromOffset(SMALL and 96 or 120, 30), "", Color3.fromRGB(70, 120, 200))
+rotateButton.AnchorPoint = Vector2.new(1, 1)
+rotateButton.TextSize = 14
+rotateButton.Visible = false
+
+-- nil = automatisch met de deur naar de weg, anders 0 = -Z, 1 = +Z, 2 = -X, 3 = +X
+local function chosenFacing(): number?
+	local stap = DRAAI_STAPPEN[draaiStap]
+	return stap ~= "auto" and stap or nil
+end
+local function updateRotateText()
+	local f = chosenFacing()
+	rotateButton.Text = f and ("↻ Draai (R) " .. DRAAI_PIJL[f]) or "↻ Draai (R): auto"
+end
+local function rotate()
+	draaiStap = draaiStap % #DRAAI_STAPPEN + 1
+	updateRotateText()
+end
+rotateButton.Activated:Connect(rotate)
+updateRotateText()
+
 local function layoutPanel()
 	local h = collapsed and 54 or PANEL_H
 	bottom.Size = UDim2.new(1, -24, 0, h)
@@ -179,6 +204,7 @@ local function layoutPanel()
 	grid.Visible = not collapsed
 	foldButton.Text = collapsed and "Menu" or "Verberg"
 	foldButton.Position = UDim2.new(1, -12, 1, -h - 16)
+	rotateButton.Position = UDim2.new(1, -100, 1, -h - 16)
 end
 foldButton.Activated:Connect(function()
 	collapsed = not collapsed
@@ -205,6 +231,7 @@ end
 
 -- Spookvorm onder de muis ---------------------------------------------------------
 local rangePart: Part? = nil -- vierkant dat het bereik van een voorziening laat zien
+local doorMarker: Model? = nil -- deurtje en pijl die laten zien waar de voordeur komt
 local dragFolder: Folder? = nil -- voorbeeld van de weg die je aan het slepen bent
 local dragCells: { { number } } = {}
 local dragSeen: { [string]: boolean } = {}
@@ -229,6 +256,11 @@ local function clearGhost()
 		rangePart:Destroy()
 		rangePart = nil
 	end
+	if doorMarker then
+		doorMarker:Destroy()
+		doorMarker = nil
+	end
+	rotateButton.Visible = false
 	clearDrag()
 	infoGui, infoLabel, lastPreview = nil, nil, ""
 	mode, selected = nil, nil
@@ -252,6 +284,26 @@ local function selectBuilding(def)
 	clearGhost()
 	mode, selected = "build", def
 	makeGhost(Vector3.new(def.cells[1] * Config.CellSize, math.max(def.height, 0.6), def.cells[2] * Config.CellSize))
+	if not def.isRoad and def.cat ~= Config.CatPower then
+		-- Deurtje + pijl op de grond: zo zie je welke kant de voordeur op komt
+		local m = Instance.new("Model")
+		m.Name = "Voordeur"
+		for _, info in { { "Deur", Vector3.new(2, 3.4, 0.4), Color3.fromRGB(120, 75, 45) }, { "Pijl", Vector3.new(2.4, 0.3, 2), Color3.fromRGB(255, 220, 60) } } do
+			local p = Instance.new("Part")
+			p.Name = info[1]
+			p.Anchored = true
+			p.CanCollide = false
+			p.CanQuery = false
+			p.CanTouch = false
+			p.Size = info[2]
+			p.Color = info[3]
+			p.Material = Enum.Material.Neon
+			p.Parent = m
+		end
+		m.Parent = workspace
+		doorMarker = m
+		rotateButton.Visible = true
+	end
 	local r = Config.ServiceRange(def)
 	if r > 0 then
 		local cs = Config.CellSize
@@ -688,6 +740,16 @@ RunService.RenderStepped:Connect(function()
 		if rangePart then
 			rangePart.Position = Vector3.new(ghost.Position.X, 0.45, ghost.Position.Z)
 		end
+		if doorMarker then
+			local f = chosenFacing() or Gebouwen.WegKant(def, gx, gz, isRoadCell) or 0
+			local dir = Gebouwen.Richting[f]
+			local half = (f >= 2 and def.cells[1] or def.cells[2]) * cs / 2
+			local mid = Vector3.new(ghost.Position.X, 0, ghost.Position.Z)
+			local deur = mid + dir * (half + 0.25) + Vector3.new(0, 1.9, 0)
+			local pijl = mid + dir * (half + 1.4) + Vector3.new(0, 0.4, 0)
+			doorMarker.Deur.CFrame = CFrame.lookAt(deur, deur + dir)
+			doorMarker.Pijl.CFrame = CFrame.lookAt(pijl, pijl + dir)
+		end
 		if dragging and def.isRoad then
 			dragTo(gx, gz)
 			if infoLabel then
@@ -709,7 +771,7 @@ local function act(p: Vector3)
 	if mode == "land" then
 		ok, msg = remotes:WaitForChild("Buy"):InvokeServer(Config.SnapParcel(p.X), Config.SnapParcel(p.Z))
 	elseif mode == "build" and selected then
-		ok, msg = remotes:WaitForChild("Place"):InvokeServer(selected.id, p)
+		ok, msg = remotes:WaitForChild("Place"):InvokeServer(selected.id, p, chosenFacing())
 	elseif mode == "demolish" then
 		ok, msg = remotes:WaitForChild("Demolish"):InvokeServer(p)
 	end
@@ -728,6 +790,8 @@ UserInputService.InputBegan:Connect(function(input, processed)
 	end
 	if input.KeyCode == Enum.KeyCode.Q or input.KeyCode == Enum.KeyCode.X then
 		clearGhost()
+	elseif input.KeyCode == Enum.KeyCode.R and doorMarker then
+		rotate()
 	elseif input.UserInputType == Enum.UserInputType.MouseButton1 and mode == "build" and selected and selected.isRoad then
 		-- Weg: muis ingedrukt houden en slepen, loslaten om te bouwen
 		lastTouch = nil

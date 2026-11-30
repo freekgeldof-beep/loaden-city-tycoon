@@ -1745,6 +1745,47 @@ function Gebouwen.Bouw(def, gx: number, gz: number, parent: Instance, richting: 
 	return k.count
 end
 
+-- Richting ---------------------------------------------------------------------------
+
+-- Aan welke kant van het gebouw ligt de meeste weg? Daar komt de voordeur.
+-- isRoad(x, z) zegt of op dat vakje een weg ligt. Geeft 0 = -Z, 1 = +Z, 2 = -X, 3 = +X, of nil zonder weg.
+-- Server en client gebruiken allebei deze functie, zodat het spookblok dezelfde kant laat zien.
+function Gebouwen.WegKant(def, gx: number, gz: number, isRoad): number?
+	local w, d = def.cells[1], def.cells[2]
+	local counts = { [0] = 0, [1] = 0, [2] = 0, [3] = 0 }
+	for x = gx, gx + w - 1 do
+		if isRoad(x, gz - 1) then
+			counts[0] += 1
+		end
+		if isRoad(x, gz + d) then
+			counts[1] += 1
+		end
+	end
+	for z = gz, gz + d - 1 do
+		if isRoad(gx - 1, z) then
+			counts[2] += 1
+		end
+		if isRoad(gx + w, z) then
+			counts[3] += 1
+		end
+	end
+	local best, bestCount = nil, 0
+	for side = 0, 3 do
+		if counts[side] > bestCount then
+			best, bestCount = side, counts[side]
+		end
+	end
+	return best
+end
+
+-- Richting als wereldvector (waar de voordeur naar kijkt)
+Gebouwen.Richting = {
+	[0] = Vector3.new(0, 0, -1),
+	[1] = Vector3.new(0, 0, 1),
+	[2] = Vector3.new(-1, 0, 0),
+	[3] = Vector3.new(1, 0, 0),
+}
+
 -- Dag en nacht ----------------------------------------------------------------------
 
 -- Server: laat de zon langzaam rond gaan. Een hele dag duurt 12 minuten,
@@ -2015,26 +2056,11 @@ local function isRoadAt(s: State, x: number, z: number): boolean
 	return rec ~= nil and rec.def.isRoad == true
 end
 
--- Aan welke kant ligt de meeste weg? Daar komt de voordeur.
--- 0 = -Z, 1 = +Z, 2 = -X, 3 = +X (zie Gebouwen). Geen weg: nil.
+-- Aan welke kant ligt de meeste weg? Daar komt de voordeur (0 = -Z, 1 = +Z, 2 = -X, 3 = +X).
 local function roadFacing(s: State, def, gx: number, gz: number): number?
-	local w, d = def.cells[1], def.cells[2]
-	local counts = { [0] = 0, [1] = 0, [2] = 0, [3] = 0 }
-	for x = gx, gx + w - 1 do
-		if isRoadAt(s, x, gz - 1) then counts[0] += 1 end
-		if isRoadAt(s, x, gz + d) then counts[1] += 1 end
-	end
-	for z = gz, gz + d - 1 do
-		if isRoadAt(s, gx - 1, z) then counts[2] += 1 end
-		if isRoadAt(s, gx + w, z) then counts[3] += 1 end
-	end
-	local best, bestCount = nil, 0
-	for side = 0, 3 do
-		if counts[side] > bestCount then
-			best, bestCount = side, counts[side]
-		end
-	end
-	return best
+	return Gebouwen.WegKant(def, gx, gz, function(x, z)
+		return isRoadAt(s, x, z)
+	end)
 end
 
 local DIRS = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } }
@@ -2178,7 +2204,8 @@ local function updateRec(s: State, rec)
 		return isRoadAt(s, x, z)
 	end)
 	-- Voordeur naar de weg: draai het gebouw als er aan een andere kant (meer) weg ligt.
-	if rec.def.cat ~= Config.CatPower then
+	-- (niet als de speler zelf een richting heeft gekozen)
+	if rec.def.cat ~= Config.CatPower and not rec.fixed then
 		local facing = roadFacing(s, rec.def, rec.gx, rec.gz)
 		if facing and facing ~= rec.facing then
 			rec.facing = facing
@@ -2243,7 +2270,12 @@ local function recalcNear(s: State, def, gx: number, gz: number, range: number?)
 	sumIncome(s)
 end
 
-local function addBuilding(s: State, def, gx: number, gz: number, skipRecalc: boolean?)
+local function isFacing(f: any): boolean
+	return typeof(f) == "number" and (f == 0 or f == 1 or f == 2 or f == 3)
+end
+
+-- facing: gekozen richting van de voordeur (0-3), of nil = automatisch naar de weg.
+local function addBuilding(s: State, def, gx: number, gz: number, skipRecalc: boolean?, facing: number?)
 	local model = Instance.new("Model")
 	model.Name = def.name
 	-- De client gebruikt deze attributen om de buren-bonus vooraf te tonen
@@ -2252,16 +2284,19 @@ local function addBuilding(s: State, def, gx: number, gz: number, skipRecalc: bo
 	model:SetAttribute("GZ", gz)
 	model.Parent = s.folder
 	s.cur = model
-	local facing = 0
+	local fixed = isFacing(facing)
 	if def.cat == Config.CatPower then
 		buildInfra(s, def, gx, gz)
+		facing = 0
 	elseif not def.isRoad then
-		facing = roadFacing(s, def, gx, gz) or 0
+		if not fixed then
+			facing = roadFacing(s, def, gx, gz) or 0
+		end
 		buildModel(s, def, gx, gz, facing)
 	end
 	s.cur = s.folder
 
-	local rec = { id = def.id, gx = gx, gz = gz, def = def, model = model, income = 0, base = 0, connected = false, facing = facing }
+	local rec = { id = def.id, gx = gx, gz = gz, def = def, model = model, income = 0, base = 0, connected = false, facing = facing, fixed = fixed }
 	for x = gx, gx + def.cells[1] - 1 do
 		for z = gz, gz + def.cells[2] - 1 do
 			s.occ[key(x, z)] = rec
@@ -2290,7 +2325,8 @@ local function save(player: Player)
 	end
 	local buildingList = {}
 	for _, rec in s.list do
-		table.insert(buildingList, { id = rec.id, gx = rec.gx, gz = rec.gz })
+		-- f = zelf gekozen richting van de voordeur (alleen als de speler die heeft gedraaid)
+		table.insert(buildingList, { id = rec.id, gx = rec.gx, gz = rec.gz, f = rec.fixed and rec.facing or nil })
 	end
 	local data = { coins = s.coins, parcels = parcelList, buildings = buildingList }
 	for _ = 1, 3 do
@@ -2442,7 +2478,7 @@ local function setup(player: Player)
 			if def and isInt(b.gx) and isInt(b.gz) then
 				local gx, gz = b.gx + dx * Config.ParcelCells, b.gz + dz * Config.ParcelCells
 				if footprintOk(s, def, gx, gz) then
-					addBuilding(s, def, gx, gz, true)
+					addBuilding(s, def, gx, gz, true, isFacing(b.f) and b.f or nil)
 				else
 					-- Past niet meer (bijvoorbeeld omdat een gebouw groter is geworden): geld terug.
 					refund += def.cost
@@ -2484,7 +2520,7 @@ local function throttled(s: State): boolean
 	return false
 end
 
-placeFn.OnServerInvoke = function(player, id, worldPos)
+placeFn.OnServerInvoke = function(player, id, worldPos, facing)
 	local s = states[player]
 	if not s or typeof(id) ~= "string" or typeof(worldPos) ~= "Vector3" then
 		return false, "Ongeldig verzoek"
@@ -2513,7 +2549,7 @@ placeFn.OnServerInvoke = function(player, id, worldPos)
 		return false, "Bouw eerst een weg ernaast"
 	end
 	s.coins -= def.cost
-	local rec = addBuilding(s, def, gx, gz)
+	local rec = addBuilding(s, def, gx, gz, nil, isFacing(facing) and facing or nil)
 	push(player, s)
 	if def.isRoad then
 		return true, "Weg aangelegd"
@@ -2866,6 +2902,31 @@ gridLayout.CellPadding = UDim2.fromOffset(8, 8)
 gridLayout.SortOrder = Enum.SortOrder.LayoutOrder
 gridLayout.Parent = grid
 
+-- Knop om een gebouw te draaien (ook met de R-toets). Alleen zichtbaar tijdens het bouwen.
+local DRAAI_STAPPEN = { "auto", 0, 3, 1, 2 } -- automatisch, dan met de klok mee
+local DRAAI_PIJL = { [0] = "↑", [3] = "→", [1] = "↓", [2] = "←" }
+local draaiStap = 1
+local rotateButton = button(gui, UDim2.fromOffset(SMALL and 96 or 120, 30), "", Color3.fromRGB(70, 120, 200))
+rotateButton.AnchorPoint = Vector2.new(1, 1)
+rotateButton.TextSize = 14
+rotateButton.Visible = false
+
+-- nil = automatisch met de deur naar de weg, anders 0 = -Z, 1 = +Z, 2 = -X, 3 = +X
+local function chosenFacing(): number?
+	local stap = DRAAI_STAPPEN[draaiStap]
+	return stap ~= "auto" and stap or nil
+end
+local function updateRotateText()
+	local f = chosenFacing()
+	rotateButton.Text = f and ("↻ Draai (R) " .. DRAAI_PIJL[f]) or "↻ Draai (R): auto"
+end
+local function rotate()
+	draaiStap = draaiStap % #DRAAI_STAPPEN + 1
+	updateRotateText()
+end
+rotateButton.Activated:Connect(rotate)
+updateRotateText()
+
 local function layoutPanel()
 	local h = collapsed and 54 or PANEL_H
 	bottom.Size = UDim2.new(1, -24, 0, h)
@@ -2873,6 +2934,7 @@ local function layoutPanel()
 	grid.Visible = not collapsed
 	foldButton.Text = collapsed and "Menu" or "Verberg"
 	foldButton.Position = UDim2.new(1, -12, 1, -h - 16)
+	rotateButton.Position = UDim2.new(1, -100, 1, -h - 16)
 end
 foldButton.Activated:Connect(function()
 	collapsed = not collapsed
@@ -2899,6 +2961,7 @@ end
 
 -- Spookvorm onder de muis ---------------------------------------------------------
 local rangePart: Part? = nil -- vierkant dat het bereik van een voorziening laat zien
+local doorMarker: Model? = nil -- deurtje en pijl die laten zien waar de voordeur komt
 local dragFolder: Folder? = nil -- voorbeeld van de weg die je aan het slepen bent
 local dragCells: { { number } } = {}
 local dragSeen: { [string]: boolean } = {}
@@ -2923,6 +2986,11 @@ local function clearGhost()
 		rangePart:Destroy()
 		rangePart = nil
 	end
+	if doorMarker then
+		doorMarker:Destroy()
+		doorMarker = nil
+	end
+	rotateButton.Visible = false
 	clearDrag()
 	infoGui, infoLabel, lastPreview = nil, nil, ""
 	mode, selected = nil, nil
@@ -2946,6 +3014,26 @@ local function selectBuilding(def)
 	clearGhost()
 	mode, selected = "build", def
 	makeGhost(Vector3.new(def.cells[1] * Config.CellSize, math.max(def.height, 0.6), def.cells[2] * Config.CellSize))
+	if not def.isRoad and def.cat ~= Config.CatPower then
+		-- Deurtje + pijl op de grond: zo zie je welke kant de voordeur op komt
+		local m = Instance.new("Model")
+		m.Name = "Voordeur"
+		for _, info in { { "Deur", Vector3.new(2, 3.4, 0.4), Color3.fromRGB(120, 75, 45) }, { "Pijl", Vector3.new(2.4, 0.3, 2), Color3.fromRGB(255, 220, 60) } } do
+			local p = Instance.new("Part")
+			p.Name = info[1]
+			p.Anchored = true
+			p.CanCollide = false
+			p.CanQuery = false
+			p.CanTouch = false
+			p.Size = info[2]
+			p.Color = info[3]
+			p.Material = Enum.Material.Neon
+			p.Parent = m
+		end
+		m.Parent = workspace
+		doorMarker = m
+		rotateButton.Visible = true
+	end
 	local r = Config.ServiceRange(def)
 	if r > 0 then
 		local cs = Config.CellSize
@@ -3382,6 +3470,16 @@ RunService.RenderStepped:Connect(function()
 		if rangePart then
 			rangePart.Position = Vector3.new(ghost.Position.X, 0.45, ghost.Position.Z)
 		end
+		if doorMarker then
+			local f = chosenFacing() or Gebouwen.WegKant(def, gx, gz, isRoadCell) or 0
+			local dir = Gebouwen.Richting[f]
+			local half = (f >= 2 and def.cells[1] or def.cells[2]) * cs / 2
+			local mid = Vector3.new(ghost.Position.X, 0, ghost.Position.Z)
+			local deur = mid + dir * (half + 0.25) + Vector3.new(0, 1.9, 0)
+			local pijl = mid + dir * (half + 1.4) + Vector3.new(0, 0.4, 0)
+			doorMarker.Deur.CFrame = CFrame.lookAt(deur, deur + dir)
+			doorMarker.Pijl.CFrame = CFrame.lookAt(pijl, pijl + dir)
+		end
 		if dragging and def.isRoad then
 			dragTo(gx, gz)
 			if infoLabel then
@@ -3403,7 +3501,7 @@ local function act(p: Vector3)
 	if mode == "land" then
 		ok, msg = remotes:WaitForChild("Buy"):InvokeServer(Config.SnapParcel(p.X), Config.SnapParcel(p.Z))
 	elseif mode == "build" and selected then
-		ok, msg = remotes:WaitForChild("Place"):InvokeServer(selected.id, p)
+		ok, msg = remotes:WaitForChild("Place"):InvokeServer(selected.id, p, chosenFacing())
 	elseif mode == "demolish" then
 		ok, msg = remotes:WaitForChild("Demolish"):InvokeServer(p)
 	end
@@ -3422,6 +3520,8 @@ UserInputService.InputBegan:Connect(function(input, processed)
 	end
 	if input.KeyCode == Enum.KeyCode.Q or input.KeyCode == Enum.KeyCode.X then
 		clearGhost()
+	elseif input.KeyCode == Enum.KeyCode.R and doorMarker then
+		rotate()
 	elseif input.UserInputType == Enum.UserInputType.MouseButton1 and mode == "build" and selected and selected.isRoad then
 		-- Weg: muis ingedrukt houden en slepen, loslaten om te bouwen
 		lastTouch = nil

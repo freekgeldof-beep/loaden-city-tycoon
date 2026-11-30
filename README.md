@@ -6,6 +6,7 @@ Begin met een klein perceel en bouw het uit tot een metropool.
 
 - Je start met 100 munten en één stuk land (6x6 vakjes) in een grote open wereld.
 - Kies een gebouw onderin, beweeg de muis over je land en klik om te bouwen. `Q` of `X` annuleert.
+- De voordeur komt vanzelf aan de kant van de weg. Wil je zelf kiezen, druk dan op `R` of de knop "Draai" (auto, ↑, →, ↓, ←). Het gele pijltje bij het spookblok laat zien waar de deur komt.
 - Elk gebouw levert elke seconde munten op. Huizen en flats brengen inwoners.
 - Met meer inwoners stijgt je stad: Gehucht, Dorp, Stad, Grote stad, Metropool. Elk niveau ontgrendelt nieuwe gebouwen (1000 verschillende gebouwen: 40 soorten in 25 uitvoeringen, in 7 categorieën).
 - **Buren-bonus**: waar je bouwt telt. Een gebouw verdient meer of minder door wat ernaast staat (elke regel telt één keer per gebouw):

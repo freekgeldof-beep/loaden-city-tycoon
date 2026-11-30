@@ -1301,6 +1301,47 @@ function Gebouwen.Bouw(def, gx: number, gz: number, parent: Instance, richting: 
 	return k.count
 end
 
+-- Richting ---------------------------------------------------------------------------
+
+-- Aan welke kant van het gebouw ligt de meeste weg? Daar komt de voordeur.
+-- isRoad(x, z) zegt of op dat vakje een weg ligt. Geeft 0 = -Z, 1 = +Z, 2 = -X, 3 = +X, of nil zonder weg.
+-- Server en client gebruiken allebei deze functie, zodat het spookblok dezelfde kant laat zien.
+function Gebouwen.WegKant(def, gx: number, gz: number, isRoad): number?
+	local w, d = def.cells[1], def.cells[2]
+	local counts = { [0] = 0, [1] = 0, [2] = 0, [3] = 0 }
+	for x = gx, gx + w - 1 do
+		if isRoad(x, gz - 1) then
+			counts[0] += 1
+		end
+		if isRoad(x, gz + d) then
+			counts[1] += 1
+		end
+	end
+	for z = gz, gz + d - 1 do
+		if isRoad(gx - 1, z) then
+			counts[2] += 1
+		end
+		if isRoad(gx + w, z) then
+			counts[3] += 1
+		end
+	end
+	local best, bestCount = nil, 0
+	for side = 0, 3 do
+		if counts[side] > bestCount then
+			best, bestCount = side, counts[side]
+		end
+	end
+	return best
+end
+
+-- Richting als wereldvector (waar de voordeur naar kijkt)
+Gebouwen.Richting = {
+	[0] = Vector3.new(0, 0, -1),
+	[1] = Vector3.new(0, 0, 1),
+	[2] = Vector3.new(-1, 0, 0),
+	[3] = Vector3.new(1, 0, 0),
+}
+
 -- Dag en nacht ----------------------------------------------------------------------
 
 -- Server: laat de zon langzaam rond gaan. Een hele dag duurt 12 minuten,

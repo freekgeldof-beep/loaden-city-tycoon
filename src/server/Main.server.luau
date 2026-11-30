@@ -205,26 +205,11 @@ local function isRoadAt(s: State, x: number, z: number): boolean
 	return rec ~= nil and rec.def.isRoad == true
 end
 
--- Aan welke kant ligt de meeste weg? Daar komt de voordeur.
--- 0 = -Z, 1 = +Z, 2 = -X, 3 = +X (zie Gebouwen). Geen weg: nil.
+-- Aan welke kant ligt de meeste weg? Daar komt de voordeur (0 = -Z, 1 = +Z, 2 = -X, 3 = +X).
 local function roadFacing(s: State, def, gx: number, gz: number): number?
-	local w, d = def.cells[1], def.cells[2]
-	local counts = { [0] = 0, [1] = 0, [2] = 0, [3] = 0 }
-	for x = gx, gx + w - 1 do
-		if isRoadAt(s, x, gz - 1) then counts[0] += 1 end
-		if isRoadAt(s, x, gz + d) then counts[1] += 1 end
-	end
-	for z = gz, gz + d - 1 do
-		if isRoadAt(s, gx - 1, z) then counts[2] += 1 end
-		if isRoadAt(s, gx + w, z) then counts[3] += 1 end
-	end
-	local best, bestCount = nil, 0
-	for side = 0, 3 do
-		if counts[side] > bestCount then
-			best, bestCount = side, counts[side]
-		end
-	end
-	return best
+	return Gebouwen.WegKant(def, gx, gz, function(x, z)
+		return isRoadAt(s, x, z)
+	end)
 end
 
 local DIRS = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } }
@@ -368,7 +353,8 @@ local function updateRec(s: State, rec)
 		return isRoadAt(s, x, z)
 	end)
 	-- Voordeur naar de weg: draai het gebouw als er aan een andere kant (meer) weg ligt.
-	if rec.def.cat ~= Config.CatPower then
+	-- (niet als de speler zelf een richting heeft gekozen)
+	if rec.def.cat ~= Config.CatPower and not rec.fixed then
 		local facing = roadFacing(s, rec.def, rec.gx, rec.gz)
 		if facing and facing ~= rec.facing then
 			rec.facing = facing
@@ -433,7 +419,12 @@ local function recalcNear(s: State, def, gx: number, gz: number, range: number?)
 	sumIncome(s)
 end
 
-local function addBuilding(s: State, def, gx: number, gz: number, skipRecalc: boolean?)
+local function isFacing(f: any): boolean
+	return typeof(f) == "number" and (f == 0 or f == 1 or f == 2 or f == 3)
+end
+
+-- facing: gekozen richting van de voordeur (0-3), of nil = automatisch naar de weg.
+local function addBuilding(s: State, def, gx: number, gz: number, skipRecalc: boolean?, facing: number?)
 	local model = Instance.new("Model")
 	model.Name = def.name
 	-- De client gebruikt deze attributen om de buren-bonus vooraf te tonen
@@ -442,16 +433,19 @@ local function addBuilding(s: State, def, gx: number, gz: number, skipRecalc: bo
 	model:SetAttribute("GZ", gz)
 	model.Parent = s.folder
 	s.cur = model
-	local facing = 0
+	local fixed = isFacing(facing)
 	if def.cat == Config.CatPower then
 		buildInfra(s, def, gx, gz)
+		facing = 0
 	elseif not def.isRoad then
-		facing = roadFacing(s, def, gx, gz) or 0
+		if not fixed then
+			facing = roadFacing(s, def, gx, gz) or 0
+		end
 		buildModel(s, def, gx, gz, facing)
 	end
 	s.cur = s.folder
 
-	local rec = { id = def.id, gx = gx, gz = gz, def = def, model = model, income = 0, base = 0, connected = false, facing = facing }
+	local rec = { id = def.id, gx = gx, gz = gz, def = def, model = model, income = 0, base = 0, connected = false, facing = facing, fixed = fixed }
 	for x = gx, gx + def.cells[1] - 1 do
 		for z = gz, gz + def.cells[2] - 1 do
 			s.occ[key(x, z)] = rec
@@ -480,7 +474,8 @@ local function save(player: Player)
 	end
 	local buildingList = {}
 	for _, rec in s.list do
-		table.insert(buildingList, { id = rec.id, gx = rec.gx, gz = rec.gz })
+		-- f = zelf gekozen richting van de voordeur (alleen als de speler die heeft gedraaid)
+		table.insert(buildingList, { id = rec.id, gx = rec.gx, gz = rec.gz, f = rec.fixed and rec.facing or nil })
 	end
 	local data = { coins = s.coins, parcels = parcelList, buildings = buildingList }
 	for _ = 1, 3 do
@@ -632,7 +627,7 @@ local function setup(player: Player)
 			if def and isInt(b.gx) and isInt(b.gz) then
 				local gx, gz = b.gx + dx * Config.ParcelCells, b.gz + dz * Config.ParcelCells
 				if footprintOk(s, def, gx, gz) then
-					addBuilding(s, def, gx, gz, true)
+					addBuilding(s, def, gx, gz, true, isFacing(b.f) and b.f or nil)
 				else
 					-- Past niet meer (bijvoorbeeld omdat een gebouw groter is geworden): geld terug.
 					refund += def.cost
@@ -674,7 +669,7 @@ local function throttled(s: State): boolean
 	return false
 end
 
-placeFn.OnServerInvoke = function(player, id, worldPos)
+placeFn.OnServerInvoke = function(player, id, worldPos, facing)
 	local s = states[player]
 	if not s or typeof(id) ~= "string" or typeof(worldPos) ~= "Vector3" then
 		return false, "Ongeldig verzoek"
@@ -703,7 +698,7 @@ placeFn.OnServerInvoke = function(player, id, worldPos)
 		return false, "Bouw eerst een weg ernaast"
 	end
 	s.coins -= def.cost
-	local rec = addBuilding(s, def, gx, gz)
+	local rec = addBuilding(s, def, gx, gz, nil, isFacing(facing) and facing or nil)
 	push(player, s)
 	if def.isRoad then
 		return true, "Weg aangelegd"
