@@ -8,6 +8,7 @@ local UserInputService = game:GetService("UserInputService")
 local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
 local Gebouwen = require(ReplicatedStorage.Shared:WaitForChild("Gebouwen"))
 local Landschap = require(ReplicatedStorage.Shared:WaitForChild("Landschap"))
+local Geluid = require(ReplicatedStorage.Shared:WaitForChild("Geluid"))
 Gebouwen.NachtLichten() -- 's nachts gaan de ramen branden
 local remotes = ReplicatedStorage:WaitForChild("CityRemotes")
 local parcels = workspace:WaitForChild("Parcels")
@@ -131,6 +132,7 @@ local bottom = panel(gui, UDim2.new(1, -24, 0, PANEL_H), UDim2.new(0, 12, 1, -PA
 -- Knop om het menu in en uit te klappen
 local collapsed = false
 local foldButton = button(gui, UDim2.fromOffset(80, 30), "Verberg", INK)
+foldButton.Name = "Inklappen" -- voor het woesj-geluid
 foldButton.AnchorPoint = Vector2.new(1, 1)
 foldButton.TextSize = 14
 
@@ -817,12 +819,16 @@ end)
 
 local function act(p: Vector3)
 	local ok, msg
+	local soort = mode
 	if mode == "land" then
 		ok, msg = remotes:WaitForChild("Buy"):InvokeServer(Config.SnapParcel(p.X), Config.SnapParcel(p.Z))
 	elseif mode == "build" and selected then
 		ok, msg = remotes:WaitForChild("Place"):InvokeServer(selected.id, p, chosenFacing())
 	elseif mode == "demolish" then
 		ok, msg = remotes:WaitForChild("Demolish"):InvokeServer(p)
+	end
+	if soort and (ok or msg) then
+		Geluid.Actie(soort, ok)
 	end
 	if msg then
 		showToast(msg, ok)
@@ -884,6 +890,7 @@ UserInputService.InputEnded:Connect(function(input, processed)
 		rightStart = nil
 		if start and roadMode() and os.clock() - rightTime < 0.35 and (UserInputService:GetMouseLocation() - start).Magnitude < 8 then
 			local ok, msg = remotes:WaitForChild("UndoRoads"):InvokeServer()
+			Geluid.Actie("undo", ok)
 			if msg then
 				showToast(msg, ok)
 			end
@@ -895,6 +902,7 @@ UserInputService.InputEnded:Connect(function(input, processed)
 		clearDrag()
 		if #cells > 0 then
 			local ok, msg = remotes:WaitForChild("PlaceRoads"):InvokeServer(cells, selected and selected.id)
+			Geluid.Actie("road", ok)
 			if msg then
 				showToast(msg, ok)
 			end

@@ -10,6 +10,7 @@ local RunService = game:GetService("RunService")
 
 local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
 local Autos = require(ReplicatedStorage.Shared:WaitForChild("Autos"))
+local Geluid = require(ReplicatedStorage.Shared:WaitForChild("Geluid"))
 local remotes = ReplicatedStorage:WaitForChild("CityRemotes")
 local player = Players.LocalPlayer
 
@@ -424,11 +425,15 @@ local function botsing(root: BasePart, ander)
 	hop, hopHoog = 1, math.clamp(hard / 20, 0.4, 1.4)
 	schud = 0.35
 	knalTekst(root, KNAL[math.random(#KNAL)])
+	Geluid.Op("boing", root)
+	Geluid.Op("bots", root, { vol = math.clamp(hard / 20, 0.5, 1.2) })
 	if ander then
 		-- De andere auto schrikt: sprongetje, toeteren en even stilstaan
 		ander.hop = 1
 		ander.wachtTot = os.clock() + 2.5
 		tekstballon(ander.parts[1], "📯 TOET TOET!", 1.5)
+		task.delay(0.25, Geluid.Op, "toeter", ander.parts[1], { toon = 1.1 })
+		task.delay(0.55, Geluid.Op, "toeter", ander.parts[1], { toon = 1.1 })
 	end
 end
 local rayParams = RaycastParams.new()
