@@ -6,6 +6,8 @@ local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 
 local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
+local Gebouwen = require(ReplicatedStorage.Shared:WaitForChild("Gebouwen"))
+Gebouwen.NachtLichten() -- 's nachts gaan de ramen branden
 local remotes = ReplicatedStorage:WaitForChild("CityRemotes")
 local parcels = workspace:WaitForChild("Parcels")
 

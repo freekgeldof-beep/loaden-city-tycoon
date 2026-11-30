@@ -41,5 +41,7 @@ Voer in deze map `rojo serve` uit en klik in Studio op Connect in de Rojo-plugin
 ## Structuur
 
 - `src/shared/Config.luau`: gebouwen, niveaus, prijzen (hier balanceer je).
+- `src/shared/Gebouwen.luau`: hoe elk gebouw eruitziet, met per gebouwtype een eigen functie (ramen, deuren, daken, borden). Ook de dag/nacht-cyclus met verlichte ramen.
+- `tools/bouw.py`: maakt `installeer.lua` en `LoadenCityTycoon.rbxlx` opnieuw uit `src/` (`python3 tools/bouw.py`).
 - `src/server/Main.server.luau`: wereld, economie, plaatsen, opslaan.
 - `src/client/Client.client.luau`: HUD en bouwmenu.

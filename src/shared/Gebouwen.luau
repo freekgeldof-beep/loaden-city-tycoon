@@ -14,6 +14,8 @@
 --     achterkant. Dat scheelt de helft van de Parts.
 
 local Config = require(script.Parent:WaitForChild("Config"))
+local CollectionService = game:GetService("CollectionService")
+local Lighting = game:GetService("Lighting")
 
 local Gebouwen = {}
 
@@ -63,7 +65,31 @@ function Kit.new(def, gx: number, gz: number, parent: Instance)
 	k.wall = def.color
 	k.roof = def.roof or def.color:Lerp(BLACK, 0.4)
 	k.trim = def.color:Lerp(BLACK, 0.35)
+	k.ramen = 0
+	-- Onzichtbaar ankerpunt in het midden: hier hangen bordjes (zoals "Geen weg!") aan.
+	local anker = Instance.new("Part")
+	anker.Name = "Anker"
+	anker.Anchored = true
+	anker.Transparency = 1
+	anker.CanCollide = false
+	anker.CanTouch = false
+	anker.CanQuery = false
+	anker.Size = Vector3.new(1, 1, 1)
+	anker.CFrame = k.base * CFrame.new(0, def.height / 2, 0)
+	anker.Parent = parent
+	if parent:IsA("Model") then
+		parent.PrimaryPart = anker
+	end
 	return k
+end
+
+-- Ramen die 's nachts gaan branden. Niet allemaal: ongeveer 7 van de 10, zoals in een echte stad.
+function Kit:licht(p: BasePart, altijd: boolean?)
+	self.ramen += 1
+	if altijd or (self.ramen * 7 + self.v * 3) % 10 < 7 then
+		CollectionService:AddTag(p, "NachtLicht")
+	end
+	return p
 end
 
 -- Maak het gebouw kleiner dan het vakje, zodat er voor de deur ruimte is voor een stoep,
@@ -148,14 +174,14 @@ function Kit:raam(pos: number, y: number, rb: number, rh: number, o)
 	local mid = o.mid or 0
 	local function stuk(name, b, hg, dd, p, yy, color, mat)
 		if zij then
-			self:detail(name, dd, hg, b, mid, yy, p, color, mat)
+			return self:detail(name, dd, hg, b, mid, yy, p, color, mat)
 		else
-			self:detail(name, b, hg, dd, p, yy, mid, color, mat)
+			return self:detail(name, b, hg, dd, p, yy, mid, color, mat)
 		end
 	end
 	local kozijn = o.kozijn or KLEUR.kozijn
 	stuk("Kozijn", rb + 0.5, rh + 0.5, diep + 0.2, pos, y, kozijn)
-	stuk("Raam", rb, rh, diep + 0.3, pos, y, o.glas or KLEUR.glas, M.Glass)
+	self:licht(stuk("Raam", rb, rh, diep + 0.3, pos, y, o.glas or KLEUR.glas, M.Glass))
 	if o.kruis then
 		stuk("Roede", 0.18, rh, diep + 0.36, pos, y, kozijn)
 		stuk("Roede", rb, 0.18, diep + 0.36, pos, y + rh * 0.12, kozijn)
@@ -191,8 +217,8 @@ function Kit:raamstroken(y0: number, y1: number, o)
 	local glas = o.glas or KLEUR.glas
 	for i = 0, n - 1 do
 		local y = y0 + (i + 0.55) * verdH
-		self:detail("Raamstrook", w - 1.4, rh, d + 0.2, 0, y, 0, glas, M.Glass)
-		self:detail("Raamstrook", w + 0.2, rh, d - 1.4, 0, y, 0, glas, M.Glass)
+		self:licht(self:detail("Raamstrook", w - 1.4, rh, d + 0.2, 0, y, 0, glas, M.Glass))
+		self:licht(self:detail("Raamstrook", w + 0.2, rh, d - 1.4, 0, y, 0, glas, M.Glass))
 	end
 	local stijl = o.stijl or self.wall
 	local nx = o.nx or math.max(2, math.floor(w / 5))
@@ -250,7 +276,7 @@ function Kit:etalage(x: number, b: number, hg: number, y: number?, kozijn: Color
 	local z = -self.d / 2
 	y = y or 0.6 + hg / 2
 	self:detail("Etalagekozijn", b + 0.6, hg + 0.6, 0.3, x, y, z - 0.1, kozijn or KLEUR.kozijn)
-	self:detail("Etalage", b, hg, 0.4, x, y, z - 0.15, KLEUR.glas, M.Glass)
+	self:licht(self:detail("Etalage", b, hg, 0.4, x, y, z - 0.15, KLEUR.glas, M.Glass), true)
 end
 
 -- Zadeldak. y0 = waar het dak begint, stijg = hoe hoog het dak wordt.
@@ -396,7 +422,7 @@ end
 -- Wonen ---------------------------------------------------------------------------
 
 function Types.House(k)
-	k:krimp(1.4, 0.3)
+	k:krimp(1.4, 0.45)
 	local w, h, v = k.w, k.h, k.v
 	local hw = math.max(4.4, h * 0.62)
 	local twee = hw >= 7.6
@@ -429,7 +455,7 @@ function Types.House(k)
 end
 
 function Types.Bungalow(k)
-	k:krimp(1.4, 0.2)
+	k:krimp(1.4, 0.5)
 	local w, h, v = k.w, k.h, k.v
 	local hw = math.max(3.8, h * 0.66)
 	k:sokkel(0.5)
@@ -437,12 +463,12 @@ function Types.Bungalow(k)
 	k:deur(-w * 0.28, { hoog = math.min(3.2, hw - 0.4), kleur = kies(k, { KLEUR.deur, rgb(70, 120, 150), rgb(200, 170, 80) }) })
 	k:raam(w * 0.15, hw * 0.55, 3.2, 1.6, { kruis = true, bank = true })
 	k:raam(0, hw * 0.55, 2.4, 1.5, { zij = true, kruis = true })
-	k:zadeldak(hw, math.max(1.8, h - hw + 0.8), { over = 1.1 })
+	k:zadeldak(hw, math.max(1.8, h - hw + 0.8), { over = 0.7 })
 	k:schoorsteen(-w * 0.25, 1, hw, h + 1.2)
 end
 
 function Types.Villa(k)
-	k:krimp(1.6, 0.4)
+	k:krimp(2.2, 0.4)
 	local w, d, h, v = k.w, k.d, k.h, k.v
 	local hw = math.max(7.5, h * 0.7)
 	local stijg = math.max(3, h - hw + 2)
@@ -674,7 +700,7 @@ function Types.Bar(k)
 	k:muur(h, nil, M.Brick)
 	k:detail("Pui", w * 0.92, 4.2, 0.3, 0, 2.4, -d / 2 - 0.1, rgb(70, 45, 30), M.Wood)
 	for _, s in { -1, 1 } do
-		k:detail("Raam", w * 0.28, 2.2, 0.4, s * w * 0.25, 2.6, -d / 2 - 0.15, KLEUR.glasWarm, M.Glass)
+		k:licht(k:detail("Raam", w * 0.28, 2.2, 0.4, s * w * 0.25, 2.6, -d / 2 - 0.15, KLEUR.glasWarm, M.Glass), true)
 	end
 	k:deur(0, { kleur = rgb(50, 30, 20), breed = 2, hoog = 3.6 })
 	k:bord("KROEG", w * 0.5, 1.5, 0, 5.4, -d / 2 - 0.3, rgb(255, 225, 90), rgb(120, 40, 20), true)
@@ -690,7 +716,7 @@ function Types.Bar(k)
 end
 
 function Types.Restaurant(k)
-	k:krimp(3.6, 0.2)
+	k:krimp(3.6, 0.35)
 	local w, d = k.w, k.d
 	winkelpand(k, { bord = "RESTAURANT", bordKleur = rgb(250, 245, 230), tekstKleur = rgb(150, 40, 40),
 		luifelA = rgb(150, 40, 40), luifelB = rgb(250, 240, 220), kruis = true, luiken = k.roof,
@@ -716,7 +742,7 @@ function Types.FastFood(k)
 	k:platDak(h, { rand = rgb(210, 50, 50) })
 	-- hoog bord met frietje
 	k:detail("Paal", 0.8, h + 6, 0.8, w / 2 - 1, (h + 6) / 2, d / 2 - 1, KLEUR.grijs)
-	k:bord("SNACK", 5.5, 2.6, w / 2 - 1, h + 7, d / 2 - 1.2, rgb(255, 210, 0), rgb(200, 40, 40), true)
+	k:bord("SNACK", 5.5, 2.6, w / 2 - 2.9, h + 7, d / 2 - 1.5, rgb(255, 210, 0), rgb(200, 40, 40), true)
 	k:detail("Frietbak", 1.6, 1.8, 0.8, -w * 0.2, h + 1.6, 0, rgb(220, 50, 50))
 	for i = -2, 2 do
 		k:detail("Friet", 0.3, 2.2, 0.3, -w * 0.2 + i * 0.3, h + 2.6 + (i % 2) * 0.3, 0, rgb(255, 215, 80))
@@ -978,7 +1004,7 @@ function Types.Funfair(k)
 	k:detail("Grond", w, h, d, 0, h / 2, 0, k.wall, M.Grass)
 	k:detail("Pad", w * 0.9, 0.2, 2.4, 0, h + 0.1, -d * 0.3, rgb(225, 205, 160), M.Sand)
 	-- reuzenrad achteraan
-	local rx, ry, rz = -w * 0.15, 15, d * 0.15
+	local rx, ry, rz = -2.5, 15, d * 0.15
 	k:schijf("Rad", 0.8, 24, rx, ry, rz, rgb(235, 80, 80))
 	k:schijf("RadBinnen", 0.9, 21, rx, ry, rz, rgb(255, 250, 235))
 	for i = 0, 2 do
@@ -1087,7 +1113,7 @@ function Types.Factory(k)
 	k:raamstroken(1.2, hw - 0.6, { verd = 4, max = 1, glas = KLEUR.glasDonker, nx = 4 })
 	k:poort(-w * 0.3, 4, 4.2, rgb(240, 200, 60))
 	k:platDak(hw, { rand = KLEUR.donker })
-	k:bord("☢", 2.2, 2.2, w * 0.3, hw - 1.6, -d / 2 - 0.3, rgb(250, 210, 40), BLACK)
+	k:bord("KERN", 3.4, 1.4, w * 0.3, hw - 1.6, -d / 2 - 0.3, rgb(250, 210, 40), BLACK)
 	-- koeltorens: breed onder, smal in het midden, iets breder bovenaan
 	for _, dx in { -w / 4, w / 4 } do
 		local tb = math.min(7, w * 0.3)
@@ -1105,7 +1131,9 @@ end
 local function glastoren(k, o)
 	local w, d, h = k.w, k.d, k.h
 	k:sokkel(0.8, o.band)
-	k:blok("Glasgevel", w, h, d, 0, h / 2, 0, o.glas or KLEUR.glasDonker, M.Glass)
+	local gevel = k:blok("Glasgevel", w, h, d, 0, h / 2, 0, o.glas or KLEUR.glasDonker, M.Glass)
+	gevel:SetAttribute("NachtKleur", rgb(150, 125, 85)) -- zachte gloed, niet verblindend
+	k:licht(gevel, true)
 	k:banden(4.4, h, o.verd or 5, o.band, 16)
 	for i = 1, 2 do
 		k:detail("Stijl", 0.5, h - 4.4, d + 0.4, -w / 2 + i * w / 3, (h + 4.4) / 2, 0, o.band)
@@ -1210,6 +1238,65 @@ function Gebouwen.Bouw(def, gx: number, gz: number, parent: Instance): number
 		k:bol("Ster", 2.6, 0, k.top + 2.4, 0, KLEUR.goud, M.Neon)
 	end
 	return k.count
+end
+
+-- Dag en nacht ----------------------------------------------------------------------
+
+-- Server: laat de zon langzaam rond gaan. Een hele dag duurt 12 minuten,
+-- de nacht gaat twee keer zo snel als de dag.
+function Gebouwen.DagNacht()
+	task.spawn(function()
+		local DAG_SEC = 8 * 60 -- 06:00 tot 18:00
+		local NACHT_SEC = 4 * 60 -- 18:00 tot 06:00
+		while true do
+			local dt = task.wait(0.5)
+			local t = Lighting.ClockTime
+			local nacht = t < 6 or t >= 18
+			Lighting.ClockTime = (t + dt * 12 / (nacht and NACHT_SEC or DAG_SEC)) % 24
+		end
+	end)
+end
+
+local NACHT_KLEUR = rgb(255, 214, 140)
+
+-- Client: zet de ramen met tag "NachtLicht" aan als het donker is.
+-- Dit gebeurt alleen op je eigen computer, de server hoeft er niets voor te doen.
+function Gebouwen.NachtLichten()
+	local aan = false
+	local dagKleur: { [BasePart]: Color3 } = setmetatable({}, { __mode = "k" }) :: any
+
+	local function zet(p: BasePart)
+		if aan then
+			if not dagKleur[p] then
+				dagKleur[p] = p.Color
+			end
+			p.Color = p:GetAttribute("NachtKleur") or NACHT_KLEUR
+			p.Material = M.Neon
+		elseif dagKleur[p] then
+			p.Color = dagKleur[p]
+			p.Material = M.Glass
+			dagKleur[p] = nil
+		end
+	end
+
+	local function check()
+		local t = Lighting.ClockTime
+		local nacht = t < 6.4 or t > 17.8
+		if nacht ~= aan then
+			aan = nacht
+			for _, p in CollectionService:GetTagged("NachtLicht") do
+				zet(p)
+			end
+		end
+	end
+
+	CollectionService:GetInstanceAddedSignal("NachtLicht"):Connect(function(p)
+		if aan then
+			zet(p)
+		end
+	end)
+	Lighting:GetPropertyChangedSignal("ClockTime"):Connect(check)
+	check()
 end
 
 return Gebouwen
