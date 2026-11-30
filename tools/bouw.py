@@ -9,8 +9,10 @@ SCRIPTS = [
     # (klasse, naam, plek, bestand)
     ("ModuleScript", "Config", "shared", "src/shared/Config.luau"),
     ("ModuleScript", "Gebouwen", "shared", "src/shared/Gebouwen.luau"),
+    ("ModuleScript", "Landschap", "shared", "src/shared/Landschap.luau"),
     ("Script", "Main", "SSS", "src/server/Main.server.luau"),
     ("LocalScript", "Client", "SPS", "src/client/Client.client.luau"),
+    ("LocalScript", "Verkeer", "SPS", "src/client/Verkeer.client.luau"),
 ]
 
 
@@ -49,6 +51,10 @@ def installer():
     out += [
         'local base = workspace:FindFirstChild("Baseplate")',
         "if base then base:Destroy() end",
+        "-- Het grijze startblok weg (het spel maakt zelf een onzichtbare startplek)",
+        "for _, d in workspace:GetDescendants() do",
+        '\tif d:IsA("SpawnLocation") then d:Destroy() end',
+        "end",
         "",
         'print("Loaden City Tycoon geinstalleerd! Druk op Play.")',
         "",
@@ -81,13 +87,7 @@ def place():
     x = ['<roblox xmlns:xmime="http://www.w3.org/2005/05/xmlmime" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" '
          'xsi:noNamespaceSchemaLocation="http://www.roblox.com/roblox.xsd" version="4">\n']
     ws_ref = r()
-    spawn = (f'    <Item class="SpawnLocation" referent="{r()}">\n      <Properties>\n'
-             '        <string name="Name">SpawnLocation</string>\n        <bool name="Anchored">true</bool>\n'
-             '        <CoordinateFrame name="CFrame"><X>0</X><Y>0.5</Y><Z>0</Z><R00>1</R00><R01>0</R01><R02>0</R02>'
-             '<R10>0</R10><R11>1</R11><R12>0</R12><R20>0</R20><R21>0</R21><R22>1</R22></CoordinateFrame>\n'
-             '        <Vector3 name="size"><X>12</X><Y>1</Y><Z>12</Z></Vector3>\n        <int name="Duration">0</int>\n'
-             '      </Properties>\n    </Item>\n')
-    x.append(f'  <Item class="Workspace" referent="{ws_ref}">\n    <Properties>\n      <string name="Name">Workspace</string>\n    </Properties>\n{spawn}  </Item>\n')
+    x.append(f'  <Item class="Workspace" referent="{ws_ref}">\n    <Properties>\n      <string name="Name">Workspace</string>\n    </Properties>\n  </Item>\n')
     x.append(svc("Lighting"))
     shared_items = "".join(script(c, n, p, 6) for c, n, p in by["shared"])
     folder = (f'    <Item class="Folder" referent="{r()}">\n      <Properties>\n        <string name="Name">Shared</string>\n'

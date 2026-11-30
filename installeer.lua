@@ -1910,6 +1910,323 @@ end
 return Gebouwen
 ]==])
 
+put("ModuleScript", "Landschap", shared, [==[
+-- Landschap: heuvels, rivieren, meren en strand.
+--
+-- Elke startplek ligt midden in een eigen vlak dal. Rond het dal liggen heuvels, door het dal
+-- stroomt een rivier en er ligt een meertje met strand. Server en client gebruiken dezelfde
+-- formules, zodat ze het altijd eens zijn over waar water ligt.
+--
+-- Spelregels:
+--   * "land" en "strand": hier mag je bouwen.
+--   * "water": alleen een weg, en die wordt dan een brug (duurder).
+--   * "heuvel": te steil. Land met heuvels erop kun je niet kopen.
+
+local Config = require(script.Parent.Config)
+
+local Landschap = {}
+
+Landschap.WaterY = -1.6 -- hoogte van het wateroppervlak (de grond is 0)
+Landschap.BrugKosten = 50 -- prijs van een stuk weg over water (gewone weg: zie Config)
+
+local DAL = Config.ParcelSpacing * Config.ParcelCells -- 96 vakjes tussen twee startplekken
+local MIDDEN = Config.ParcelCells / 2 -- het midden van het eerste stuk land, in vakjes
+local VLAK = 39 -- tot zover (in vakjes vanaf het midden van het dal) is het land vlak
+
+local function clamp(x: number, a: number, b: number): number
+	return math.max(a, math.min(b, x))
+end
+
+local function smooth(x: number): number
+	x = clamp(x, 0, 1)
+	return x * x * (3 - 2 * x)
+end
+
+-- In welk dal ligt dit punt (u, v in vakjes), en hoe ver van het midden?
+local function dal(u: number): (number, number)
+	local i = math.floor((u - MIDDEN) / DAL + 0.5)
+	return i, u - (i * DAL + MIDDEN)
+end
+
+-- Afstand tot de rivier in vakjes (negatief = in het water). De rivier stroomt van noord naar zuid,
+-- rechts van de startplek, met mooie bochten.
+local function rivier(u: number, v: number): number
+	local i = dal(u)
+	local midden = i * DAL + MIDDEN + 22 + 7 * math.sin(v / 15 + i * 1.7) + 9 * math.noise(v * 0.035, i * 1.37 + 0.5, 2.71)
+	local half = 1.3 + 0.8 * clamp(math.noise(v * 0.02, i + 0.3, 4.4) + 0.5, 0, 1)
+	return math.abs(u - midden) - half
+end
+
+-- Meertje linksvoor in elk dal. Geeft een getal: onder 1 = water, iets erboven = strand.
+local function meer(u: number, v: number): (number, number)
+	local i = dal(u)
+	local j = dal(v)
+	local mu = i * DAL + MIDDEN - 20 + 5 * math.noise(i + 0.2, j + 0.7, 1.1)
+	local mv = j * DAL + MIDDEN - 18 + 5 * math.noise(i + 0.6, j + 0.1, 2.2)
+	local r = 7 + 3 * math.noise(i + 0.9, j + 0.4, 3.3)
+	local afstand = math.sqrt((u - mu) ^ 2 + (v - mv) ^ 2)
+	return afstand / r + 0.18 * math.noise(u * 0.18, v * 0.18, 6.6), r
+end
+
+-- Hoe hoog is de heuvel hier (in studs)? 0 in het vlakke dal.
+local function heuvel(u: number, v: number): number
+	local _, cx = dal(u)
+	local _, cz = dal(v)
+	local d = math.max(math.abs(cx), math.abs(cz))
+	if d <= VLAK then
+		return 0
+	end
+	local h = 14 + 34 * (math.noise(u * 0.045, v * 0.045, 7.7) + 0.5) + 4 * math.noise(u * 0.21, v * 0.21, 8.8)
+	h = smooth((d - VLAK) / 8) * clamp(h, 6, 44)
+	-- De rivier slijt een dal uit tussen de heuvels
+	local rd = rivier(u, v)
+	if rd < 7 then
+		h *= smooth(rd / 7)
+	end
+	return h
+end
+Landschap.Hoogte = heuvel
+
+-- Wat ligt er op dit rastervakje? "land", "strand", "water" of "heuvel".
+function Landschap.Soort(gx: number, gz: number): string
+	local u, v = gx + 0.5, gz + 0.5
+	if rivier(u, v) < 0 then
+		return "water"
+	end
+	local m, r = meer(u, v)
+	if m < 1 then
+		return "water"
+	end
+	local _, cx = dal(u)
+	local _, cz = dal(v)
+	if math.max(math.abs(cx), math.abs(cz)) > VLAK then
+		return "heuvel"
+	end
+	if m < 1 + 2.3 / r then
+		return "strand"
+	end
+	return "land"
+end
+
+-- Mag dit gebouw hier staan? Wegen mogen over water (als brug), de rest alleen op land of strand.
+function Landschap.Past(def, gx: number, gz: number): (boolean, string?)
+	for x = gx, gx + def.cells[1] - 1 do
+		for z = gz, gz + def.cells[2] - 1 do
+			local s = Landschap.Soort(x, z)
+			if s == "heuvel" then
+				return false, "Te steil, hier liggen heuvels"
+			elseif s == "water" and not def.isRoad then
+				return false, "Hier is water. Een weg kan er wel overheen!"
+			end
+		end
+	end
+	return true
+end
+
+-- Wat kost dit gebouw op deze plek? Een weg over water is een brug en kost meer.
+function Landschap.Kosten(def, gx: number, gz: number): number
+	if def.isRoad and Landschap.Soort(gx, gz) == "water" then
+		return Landschap.BrugKosten
+	end
+	return def.cost
+end
+
+-- Kun je dit stuk land kopen? Niet als er heuvels op liggen.
+function Landschap.LandOk(px: number, pz: number): boolean
+	local n = Config.ParcelCells
+	for x = px * n, px * n + n - 1 do
+		for z = pz * n, pz * n + n - 1 do
+			if Landschap.Soort(x, z) == "heuvel" then
+				return false
+			end
+		end
+	end
+	return true
+end
+
+-- Het dal (tegel) waar een stuk land in ligt
+function Landschap.TegelVan(px: number, pz: number): (number, number)
+	local n = Config.ParcelCells
+	return (dal(px * n + MIDDEN)), (dal(pz * n + MIDDEN))
+end
+
+-- Alleen op de server: terrein maken ----------------------------------------------------
+local M = Enum.Material
+local GRAS = M.Grass
+
+local function hash(a: number, b: number): number
+	local x = math.sin(a * 12.9898 + b * 78.233) * 43758.5453
+	return x - math.floor(x)
+end
+
+local function boom(parent: Instance, pos: Vector3, s: number, soort: number)
+	local function part(name, size, cf, color, material, shape)
+		local p = Instance.new("Part")
+		p.Name = name
+		p.Anchored = true
+		p.CanCollide = name == "Stam"
+		p.CanQuery = false
+		p.CanTouch = false
+		p.CastShadow = true
+		p.Size = size
+		p.CFrame = cf
+		p.Color = color
+		p.Material = material
+		if shape then
+			p.Shape = shape
+		end
+		p.Parent = parent
+		return p
+	end
+	local stamH = 4 * s
+	part("Stam", Vector3.new(stamH, 1 * s, 1 * s), CFrame.new(pos + Vector3.new(0, stamH / 2, 0)) * CFrame.Angles(0, 0, math.rad(90)), Color3.fromRGB(120, 85, 55), M.Wood, Enum.PartType.Cylinder)
+	if soort < 0.4 then
+		-- Den: smalle donkere kruin
+		part("Kruin", Vector3.new(4 * s, 7 * s, 4 * s), CFrame.new(pos + Vector3.new(0, stamH + 3 * s, 0)), Color3.fromRGB(45, 110, 60), M.Grass, Enum.PartType.Ball)
+	else
+		local groen = Color3.fromRGB(70 + math.floor(soort * 40), 150 + math.floor(soort * 30), 60)
+		part("Kruin", Vector3.new(6 * s, 5.5 * s, 6 * s), CFrame.new(pos + Vector3.new(0, stamH + 2 * s, 0)), groen, M.Grass, Enum.PartType.Ball)
+	end
+end
+
+local function bootje(parent: Instance, pos: Vector3)
+	local model = Instance.new("Model")
+	model.Name = "Bootje"
+	local function part(name, size, offset, color, material)
+		local p = Instance.new("Part")
+		p.Name = name
+		p.Anchored = true
+		p.CanQuery = false
+		p.Size = size
+		p.CFrame = CFrame.new(pos + offset)
+		p.Color = color
+		p.Material = material or M.SmoothPlastic
+		p.Parent = model
+		return p
+	end
+	part("Romp", Vector3.new(3, 1, 7), Vector3.new(0, 0.2, 0), Color3.fromRGB(240, 240, 235), M.Wood)
+	part("Rand", Vector3.new(3.2, 0.3, 7.2), Vector3.new(0, 0.8, 0), Color3.fromRGB(200, 60, 50))
+	part("Mast", Vector3.new(0.3, 8, 0.3), Vector3.new(0, 4.6, -0.5), Color3.fromRGB(150, 110, 70), M.Wood)
+	part("Zeil", Vector3.new(0.1, 6, 3.5), Vector3.new(0, 5, 1.3), Color3.fromRGB(255, 250, 235), M.Fabric)
+	model.Parent = parent
+end
+
+-- Mooie kleuren voor het terrein en het water (één keer aanroepen)
+function Landschap.Sfeer()
+	local t = workspace.Terrain
+	t.WaterColor = Color3.fromRGB(40, 150, 200)
+	t.WaterTransparency = 0.45
+	t.WaterReflectance = 0.5
+	t.WaterWaveSize = 0.08
+	t.WaterWaveSpeed = 8
+	t:SetMaterialColor(M.Grass, Color3.fromRGB(115, 185, 80))
+	t:SetMaterialColor(M.LeafyGrass, Color3.fromRGB(95, 165, 70))
+	t:SetMaterialColor(M.Sand, Color3.fromRGB(240, 220, 160))
+	t:SetMaterialColor(M.Rock, Color3.fromRGB(140, 135, 130))
+	t:SetMaterialColor(M.Mud, Color3.fromRGB(120, 100, 75))
+end
+
+local ONDER, BOVEN = -12, 48 -- het terrein loopt van y = -12 tot y = 48
+local LAGEN = (BOVEN - ONDER) // 4
+
+-- Maakt één stuk terrein van 32 x 32 vakjes (64 x 64 voxels van 4 studs).
+local function stuk(gx0: number, gz0: number, n: number, bomen: Instance)
+	local cs = Config.CellSize
+	local nv = n * 2 -- 2 voxels per vakje
+	-- Eerst per vakje: wat ligt er?
+	local soorten = {}
+	for a = 0, n - 1 do
+		local rij = {}
+		for b = 0, n - 1 do
+			rij[b] = Landschap.Soort(gx0 + a, gz0 + b)
+		end
+		soorten[a] = rij
+	end
+	local mats, occ = table.create(nv), table.create(nv)
+	for vx = 1, nv do
+		local mx, ox = table.create(LAGEN), table.create(LAGEN)
+		for k = 1, LAGEN do
+			mx[k], ox[k] = table.create(nv), table.create(nv)
+		end
+		mats[vx], occ[vx] = mx, ox
+		local a = (vx - 1) // 2
+		local u = gx0 + (vx - 0.5) / 2
+		for vz = 1, nv do
+			local b = (vz - 1) // 2
+			local v = gz0 + (vz - 0.5) / 2
+			local soort = soorten[a][b]
+			local top, mat = 0, GRAS
+			if soort == "water" then
+				top, mat = -9, M.Mud
+			elseif soort == "strand" then
+				mat = M.Sand
+			elseif soort == "heuvel" then
+				top = heuvel(u, v)
+				mat = top > 30 and M.Rock or GRAS
+			elseif math.noise(u * 0.08, v * 0.08, 12.3) > 0.25 then
+				mat = M.LeafyGrass -- wat variatie in het gras
+			end
+			for k = 1, LAGEN do
+				local yb = ONDER + (k - 1) * 4
+				local vol = clamp((top - yb) / 4, 0, 1)
+				if vol > 0 then
+					mx[k][vz], ox[k][vz] = mat, vol
+				elseif soort == "water" and yb < Landschap.WaterY then
+					mx[k][vz], ox[k][vz] = M.Water, clamp((Landschap.WaterY - yb) / 4, 0, 1)
+				else
+					mx[k][vz], ox[k][vz] = M.Air, 0
+				end
+			end
+		end
+	end
+	local x0, z0 = gx0 * cs, gz0 * cs
+	local region = Region3.new(Vector3.new(x0, ONDER, z0), Vector3.new(x0 + n * cs, BOVEN, z0 + n * cs))
+	workspace.Terrain:WriteVoxels(region, 4, mats, occ)
+
+	-- Bomen op de heuvels
+	for a = 0, n - 1 do
+		for b = 0, n - 1 do
+			local gx, gz = gx0 + a, gz0 + b
+			local kans = hash(gx, gz)
+			if soorten[a][b] == "heuvel" and kans < 0.07 then
+				local u = gx + 0.2 + 0.6 * hash(gz, gx)
+				local v = gz + 0.2 + 0.6 * hash(gx + 7, gz)
+				local h = heuvel(u, v)
+				if h > 1.5 and h < 34 then
+					boom(bomen, Vector3.new(u * cs, h - 0.6, v * cs), 0.9 + hash(gx + 3, gz + 5) * 0.8, kans / 0.07)
+				end
+			end
+		end
+	end
+end
+
+-- Maakt het dal (i, j) met de helft van de heuvels eromheen: 96 x 96 vakjes.
+-- Dit duurt even, dus het wacht tussendoor even zodat het spel blijft lopen.
+function Landschap.MaakTegel(i: number, j: number, parent: Instance)
+	local folder = Instance.new("Model")
+	folder.Name = "Dal_" .. i .. "_" .. j
+	folder.Parent = parent
+	local n = 32
+	local gx0 = i * DAL + MIDDEN - DAL // 2
+	local gz0 = j * DAL + MIDDEN - DAL // 2
+	-- Eerst het middelste stuk (daar staat de speler), dan de rest
+	local volgorde = { { 1, 1 }, { 0, 1 }, { 2, 1 }, { 1, 0 }, { 1, 2 }, { 0, 0 }, { 2, 0 }, { 0, 2 }, { 2, 2 } }
+	for _, s in volgorde do
+		stuk(gx0 + s[1] * n, gz0 + s[2] * n, n, folder)
+		task.wait()
+	end
+	-- Een bootje op het meer
+	local mu = i * DAL + MIDDEN - 20 + 5 * math.noise(i + 0.2, j + 0.7, 1.1)
+	local mv = j * DAL + MIDDEN - 18 + 5 * math.noise(i + 0.6, j + 0.1, 2.2)
+	local cs = Config.CellSize
+	if Landschap.Soort(math.floor(mu), math.floor(mv)) == "water" then
+		bootje(folder, Vector3.new(mu * cs, Landschap.WaterY, mv * cs))
+	end
+end
+
+return Landschap
+]==])
+
 put("Script", "Main", SSS, [==[
 -- Server: open wereld, land kopen, economie, plaatsen van gebouwen en opslaan.
 
@@ -1920,6 +2237,7 @@ local Lighting = game:GetService("Lighting")
 
 local Config = require(ReplicatedStorage.Shared.Config)
 local Gebouwen = require(ReplicatedStorage.Shared.Gebouwen)
+local Landschap = require(ReplicatedStorage.Shared.Landschap)
 -- In een niet-gepubliceerde place geeft GetDataStore een fout; dan spelen we zonder opslaan.
 local storeOk, store = pcall(function()
 	return DataStoreService:GetDataStore("LoadenCityTycoonV2")
@@ -1958,26 +2276,83 @@ local demolishFn = Instance.new("RemoteFunction")
 demolishFn.Name = "Demolish"
 demolishFn.Parent = remotes
 
--- Wereld: grote grasvlakte (een Part mag maximaal 2048 studs zijn, dus tegels) --
+-- Wereld ------------------------------------------------------------------------
 local parcelsFolder = Instance.new("Folder")
 parcelsFolder.Name = "Parcels"
 parcelsFolder.Parent = workspace
 
+-- Het grijze startblok (SpawnLocation) weg; we maken een onzichtbare startplek.
+for _, d in workspace:GetDescendants() do
+	if d:IsA("SpawnLocation") then
+		d:Destroy()
+	end
+end
+do
+	local spawn = Instance.new("SpawnLocation")
+	spawn.Name = "Startplek"
+	spawn.Anchored = true
+	spawn.Neutral = true
+	spawn.Duration = 0
+	spawn.Size = Vector3.new(12, 1, 12)
+	spawn.Position = Vector3.new(Config.ParcelSize / 2, -0.5, Config.ParcelSize / 2)
+	spawn.Transparency = 1
+	spawn.CanQuery = false
+	spawn.Parent = workspace
+end
+
+-- Ver weg, achter de heuvels: een lager grasland (een Part mag maximaal 2048 studs zijn, dus tegels).
+-- Waar het landschap al gemaakt is, zit dit eronder en zie je het niet.
 do
 	local TILE = 2048
 	for ix = -1, 4 do
 		for iz = -1, 2 do
 			local tile = Instance.new("Part")
-			tile.Name = "Gras"
+			tile.Name = "Verre vlakte"
 			tile.Anchored = true
+			tile.CanQuery = false
 			tile.Size = Vector3.new(TILE, 2, TILE)
-			tile.Position = Vector3.new(ix * TILE + TILE / 2, -1, iz * TILE + TILE / 2)
-			tile.Color = Color3.fromRGB(120, 190, 85)
+			tile.Position = Vector3.new(ix * TILE + TILE / 2, -13.5, iz * TILE + TILE / 2)
+			tile.Color = Color3.fromRGB(100, 165, 75)
 			tile.Material = Enum.Material.Grass
 			tile.TopSurface = Enum.SurfaceType.Smooth
 			tile.Parent = workspace
 		end
 	end
+end
+
+-- Landschap: heuvels, rivier en meer per dal. Een dal wordt pas gemaakt als er iemand in de buurt woont.
+local landFolder = Instance.new("Folder")
+landFolder.Name = "Landschap"
+landFolder.Parent = workspace
+Landschap.Sfeer()
+
+local tegels: { [string]: string } = {} -- "i,j" -> "bezig" of "klaar"
+
+local function maakTegel(i: number, j: number)
+	local k = i .. "," .. j
+	if tegels[k] then
+		return
+	end
+	tegels[k] = "bezig"
+	local ok, err = pcall(Landschap.MaakTegel, i, j, landFolder)
+	if not ok then
+		warn("Landschap maken mislukt:", err)
+	end
+	tegels[k] = "klaar"
+end
+
+-- Maakt eerst het eigen dal (en wacht daarop), daarna op de achtergrond de dalen eromheen.
+local function landschapRond(px: number, pz: number)
+	local i, j = Landschap.TegelVan(px, pz)
+	maakTegel(i, j)
+	while tegels[i .. "," .. j] ~= "klaar" do
+		task.wait(0.1)
+	end
+	task.spawn(function()
+		for _, d in { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 }, { 1, 1 }, { -1, 1 }, { 1, -1 }, { -1, -1 } } do
+			maakTegel(i + d[1], j + d[2])
+		end
+	end)
 end
 
 -- Sfeer: zonnige blauwe lucht met witte wolkjes
@@ -2042,14 +2417,40 @@ end
 local function claimParcel(player: Player, s: State, px: number, pz: number)
 	local name = Config.ParcelName(px, pz)
 	local ps = Config.ParcelSize
+	local cs = Config.CellSize
+	-- Het stuk land zelf is onzichtbaar; alleen de grasvakjes worden lichtgroen.
+	-- Zo blijven water en strand gewoon zichtbaar.
 	local part = Instance.new("Part")
 	part.Name = name
 	part.Anchored = true
+	part.CanCollide = false
+	part.CanQuery = false
+	part.Transparency = 1
 	part.Size = Vector3.new(ps, 0.4, ps)
 	part.Position = Vector3.new((px + 0.5) * ps, 0.1, (pz + 0.5) * ps)
-	part.Color = Color3.fromRGB(175, 225, 120)
-	part.Material = Enum.Material.Grass
 	part:SetAttribute("OwnerId", player.UserId)
+	local n = Config.ParcelCells
+	for z = 0, n - 1 do
+		-- Per rij: aaneengesloten stukjes gras samen in een Part
+		local start = nil
+		for x = 0, n do
+			local gras = x < n and Landschap.Soort(px * n + x, pz * n + z) == "land"
+			if gras and not start then
+				start = x
+			elseif not gras and start then
+				local strook = Instance.new("Part")
+				strook.Name = "Gras"
+				strook.Anchored = true
+				strook.Size = Vector3.new((x - start) * cs, 0.4, cs)
+				strook.Position = Vector3.new((px * n + (start + x) / 2) * cs, 0.1, (pz * n + z + 0.5) * cs)
+				strook.Color = Color3.fromRGB(175, 225, 120)
+				strook.Material = Enum.Material.Grass
+				strook.TopSurface = Enum.SurfaceType.Smooth
+				strook.Parent = part
+				start = nil
+			end
+		end
+	end
 	part.Parent = parcelsFolder
 	owners[name] = player
 	s.parcels[key(px, pz)] = part
@@ -2086,7 +2487,7 @@ local function footprintOk(s: State, def, gx: number, gz: number): (boolean, str
 			end
 		end
 	end
-	return true
+	return Landschap.Past(def, gx, gz)
 end
 
 -- Gebouwen bouwen --------------------------------------------------------------
@@ -2144,6 +2545,8 @@ end
 local DIRS = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } }
 local ASFALT = rgb(70, 70, 78)
 local STOEP = rgb(200, 200, 195)
+local BRUG = rgb(215, 205, 190)
+local LEUNING = rgb(230, 90, 60)
 
 -- Een weg ziet er anders uit afhankelijk van de wegen ernaast:
 -- witte streepjes naar elke aansluitende weg, een stoep aan de andere kanten.
@@ -2154,7 +2557,14 @@ local function drawRoad(s: State, rec)
 	local c = Vector3.new((rec.gx + 0.5) * cs, 0, (rec.gz + 0.5) * cs)
 	local prev = s.cur
 	s.cur = model
+	local brug = Landschap.Soort(rec.gx, rec.gz) == "water"
 	add(s, "Asfalt", Vector3.new(cs, 0.4, cs), c + Vector3.new(0, 0.4, 0), ASFALT, Enum.Material.Asphalt)
+	if brug then
+		-- Brug: dik dek met een pijler tot in de rivierbodem
+		add(s, "Brugdek", Vector3.new(cs, 1, cs), c + Vector3.new(0, -0.3, 0), BRUG, Enum.Material.Concrete)
+		local pijler = add(s, "Pijler", Vector3.new(11, 2.2, 2.2), c + Vector3.new(0, -6.3, 0), BRUG, Enum.Material.Concrete, Enum.PartType.Cylinder)
+		pijler.Orientation = Vector3.new(0, 0, 90)
+	end
 	local links = 0
 	for _, dir in DIRS do
 		local dx, dz = dir[1], dir[2]
@@ -2162,6 +2572,16 @@ local function drawRoad(s: State, rec)
 			links += 1
 			local size = dx ~= 0 and Vector3.new(2.2, 0.1, 0.4) or Vector3.new(0.4, 0.1, 2.2)
 			add(s, "Streep", size, c + Vector3.new(dx * 2.4, 0.65, dz * 2.4), rgb(250, 250, 250))
+		elseif brug then
+			-- Leuning aan de kant van het water
+			local side = c + Vector3.new(dx * (cs / 2 - 0.3), 0, dz * (cs / 2 - 0.3))
+			local along = dx ~= 0 and Vector3.new(0.4, 0.3, cs) or Vector3.new(cs, 0.3, 0.4)
+			add(s, "Rand", dx ~= 0 and Vector3.new(0.6, 0.4, cs) or Vector3.new(cs, 0.4, 0.6), side + Vector3.new(0, 0.8, 0), BRUG, Enum.Material.Concrete)
+			add(s, "Leuning", along, side + Vector3.new(0, 2.2, 0), LEUNING, Enum.Material.Metal)
+			for _, t in { -1, 1 } do
+				local post = dx ~= 0 and Vector3.new(0, 0, t * (cs / 2 - 0.3)) or Vector3.new(t * (cs / 2 - 0.3), 0, 0)
+				add(s, "Paaltje", Vector3.new(0.3, 1.4, 0.3), side + post + Vector3.new(0, 1.5, 0), LEUNING, Enum.Material.Metal)
+			end
 		else
 			local size = dx ~= 0 and Vector3.new(1.2, 0.3, cs) or Vector3.new(cs, 0.3, 1.2)
 			add(s, "Stoep", size, c + Vector3.new(dx * (cs / 2 - 0.6), 0.75, dz * (cs / 2 - 0.6)), STOEP, Enum.Material.Concrete)
@@ -2554,6 +2974,8 @@ local function setup(player: Player)
 		s.home = part.Position
 		break
 	end
+	-- Eerst het landschap rond je stad maken, anders val je erdoorheen
+	landschapRond(Config.SnapParcel(s.home.X), Config.SnapParcel(s.home.Z))
 
 	if ok and typeof(data) == "table" then
 		local refund = 0
@@ -2628,9 +3050,6 @@ placeFn.OnServerInvoke = function(player, id, worldPos, facing)
 	if Config.GetTier(s.pop) < def.tier then
 		return false, "Nog niet ontgrendeld"
 	end
-	if s.coins < def.cost then
-		return false, "Te weinig munten"
-	end
 	-- Richting: zelf gekozen (0-3) of automatisch met de voorgevel naar de weg.
 	-- Bij -X/+X staat een niet-vierkant gebouw dwars en wisselen de vakjes (3x1 wordt 1x3).
 	local gx, gz
@@ -2647,6 +3066,10 @@ placeFn.OnServerInvoke = function(player, id, worldPos, facing)
 			return isRoadAt(s, x, z)
 		end)
 	end
+	local cost = Landschap.Kosten(def, gx, gz) -- een weg over water (brug) is duurder
+	if s.coins < cost then
+		return false, "Te weinig munten"
+	end
 	local fits, why = footprintOk(s, def, gx, gz)
 	if not fits then
 		return false, why
@@ -2656,7 +3079,7 @@ placeFn.OnServerInvoke = function(player, id, worldPos, facing)
 	end) then
 		return false, "Bouw eerst een weg ernaast"
 	end
-	s.coins -= def.cost
+	s.coins -= cost
 	local rec = addBuilding(s, def, gx, gz, nil, facing, fixed)
 	push(player, s)
 	if def.isRoad then
@@ -2723,7 +3146,7 @@ undoRoadsFn.OnServerInvoke = function(player)
 			-- Alleen als die weg er nog ligt (niet al gesloopt)
 			if s.occ[key(rec.gx, rec.gz)] == rec then
 				removeRec(s, rec, true)
-				refund += rec.def.cost
+				refund += Landschap.Kosten(rec.def, rec.gx, rec.gz)
 				removed += 1
 				x0, z0 = math.min(x0, rec.gx), math.min(z0, rec.gz)
 				x1, z1 = math.max(x1, rec.gx), math.max(z1, rec.gz)
@@ -2753,7 +3176,7 @@ demolishFn.OnServerInvoke = function(player, worldPos)
 		return false, "Hier staat niets"
 	end
 	local def = rec.def
-	local refund = math.floor(def.cost * 0.5)
+	local refund = math.floor(Landschap.Kosten(def, rec.gx, rec.gz) * 0.5)
 	s.coins += refund
 	removeRec(s, rec)
 	push(player, s)
@@ -2770,7 +3193,7 @@ roadsFn.OnServerInvoke = function(player, cells)
 		return false, "Rustig aan"
 	end
 	local def = Config.ById.Road
-	local placed, why = 0, nil
+	local placed, why, spent, bridges = 0, nil, 0, 0
 	local placedCells = {}
 	local placedRecs = {}
 	for i, cell in ipairs(cells) do
@@ -2779,13 +3202,18 @@ roadsFn.OnServerInvoke = function(player, cells)
 		end
 		if type(cell) == "table" and isInt(cell[1]) and isInt(cell[2]) then
 			local gx, gz = cell[1], cell[2]
-			if s.coins < def.cost then
+			local cost = Landschap.Kosten(def, gx, gz)
+			if s.coins < cost then
 				why = "Te weinig munten"
 				break
 			end
 			local fits, reason = footprintOk(s, def, gx, gz)
 			if fits then
-				s.coins -= def.cost
+				s.coins -= cost
+				spent += cost
+				if cost ~= def.cost then
+					bridges += 1
+				end
 				table.insert(placedRecs, addBuilding(s, def, gx, gz, true))
 				table.insert(placedCells, { gx, gz })
 				placed += 1
@@ -2808,7 +3236,10 @@ roadsFn.OnServerInvoke = function(player, cells)
 	if placed == 0 then
 		return false, why or "Hier kan geen weg"
 	end
-	return true, placed .. " stukken weg aangelegd (-" .. placed * def.cost .. ")"
+	if bridges > 0 then
+		return true, placed .. " stukken weg aangelegd, waarvan " .. bridges .. " brug (-" .. spent .. ")"
+	end
+	return true, placed .. " stukken weg aangelegd (-" .. spent .. ")"
 end
 
 buyFn.OnServerInvoke = function(player, px, pz)
@@ -2831,6 +3262,9 @@ buyFn.OnServerInvoke = function(player, px, pz)
 		)
 	then
 		return false, "Koop land naast je eigen stad"
+	end
+	if not Landschap.LandOk(px, pz) then
+		return false, "Daar liggen heuvels, daar kun je niet bouwen"
 	end
 	local cost = Config.ParcelCost(s.parcelCount)
 	if s.coins < cost then
@@ -2903,6 +3337,7 @@ local UserInputService = game:GetService("UserInputService")
 
 local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
 local Gebouwen = require(ReplicatedStorage.Shared:WaitForChild("Gebouwen"))
+local Landschap = require(ReplicatedStorage.Shared:WaitForChild("Landschap"))
 Gebouwen.NachtLichten() -- 's nachts gaan de ramen branden
 local remotes = ReplicatedStorage:WaitForChild("CityRemotes")
 local parcels = workspace:WaitForChild("Parcels")
@@ -3132,10 +3567,12 @@ local dragFolder: Folder? = nil -- voorbeeld van de weg die je aan het slepen be
 local dragCells: { { number } } = {}
 local dragSeen: { [string]: boolean } = {}
 local dragging = false
+local dragCost = 0 -- wat de gesleepte weg kost (bruggen zijn duurder)
 
 local function clearDrag()
 	dragging = false
 	dragCells, dragSeen = {}, {}
+	dragCost = 0
 	lastPreview = ""
 	if dragFolder then
 		dragFolder:Destroy()
@@ -3355,7 +3792,7 @@ local function owns(px: number, pz: number): boolean
 end
 
 local function canBuy(px: number, pz: number): boolean
-	if parcelPart(px, pz) then
+	if parcelPart(px, pz) or not Landschap.LandOk(px, pz) then
 		return false
 	end
 	return owns(px + 1, pz) or owns(px - 1, pz) or owns(px, pz + 1) or owns(px, pz - 1)
@@ -3396,10 +3833,17 @@ local function worldAt(screenPos: Vector2): Vector3?
 end
 
 local function pointer(): Vector3?
-	if lastTouch then
-		return worldAt(lastTouch)
+	local p = if lastTouch then worldAt(lastTouch) else mouse.Hit.Position
+	-- Wijs je naar water? Dan raak je de bodem van de rivier. Neem dan de plek op
+	-- grondhoogte (y = 0), anders schuift je brug een vakje op.
+	if p and p.Y < -0.5 then
+		local cam = workspace.CurrentCamera
+		local ray = if lastTouch then cam:ScreenPointToRay(lastTouch.X, lastTouch.Y) else mouse.UnitRay
+		if ray.Direction.Y < -0.01 then
+			p = ray.Origin + ray.Direction * (-ray.Origin.Y / ray.Direction.Y)
+		end
 	end
-	return mouse.Hit.Position
+	return p
 end
 
 -- Buren-bonus vooraf tonen ----------------------------------------------------------
@@ -3483,8 +3927,11 @@ local function addDragCell(gx: number, gz: number)
 	p.Material = Enum.Material.Neon
 	p.Size = Vector3.new(cs - 0.4, 0.5, cs - 0.4)
 	p.Position = Vector3.new((gx + 0.5) * cs, 0.5, (gz + 0.5) * cs)
-	local free = lookup(gx, gz) == nil and owns(Config.ParcelOfCell(gx), Config.ParcelOfCell(gz))
-	p.Color = free and Color3.fromRGB(80, 255, 120) or Color3.fromRGB(255, 80, 80)
+	local free = lookup(gx, gz) == nil and owns(Config.ParcelOfCell(gx), Config.ParcelOfCell(gz)) and Landschap.Past(selected, gx, gz)
+	local brug = Landschap.Soort(gx, gz) == "water"
+	dragCost += Landschap.Kosten(selected, gx, gz)
+	-- Groen = weg, blauw = brug over water, rood = kan niet
+	p.Color = not free and Color3.fromRGB(255, 80, 80) or (brug and Color3.fromRGB(80, 180, 255) or Color3.fromRGB(80, 255, 120))
 	p.Parent = dragFolder
 end
 
@@ -3568,6 +4015,17 @@ local function updatePreview(def, gx: number, gz: number)
 	getOcc()
 	lastPreview = k
 
+	local landOk, landWhy = Landschap.Past(def, gx, gz)
+	if not landOk then
+		infoLabel.Text = "🚧 " .. landWhy
+		infoLabel.TextColor3 = RED
+		return
+	end
+	if def.isRoad and Landschap.Soort(gx, gz) == "water" then
+		infoLabel.Text = "🌉 Brug over het water: " .. Landschap.BrugKosten .. " munten per stuk"
+		infoLabel.TextColor3 = Color3.fromRGB(140, 210, 255)
+		return
+	end
 	local mult, found = Config.NeighborEffects(def, gx, gz, lookup)
 	local lines = {}
 	local shown = 0
@@ -3655,7 +4113,8 @@ RunService.RenderStepped:Connect(function()
 		end
 		ghost.Position = Vector3.new((gx + def.cells[1] / 2) * cs, ghost.Size.Y / 2 + 0.2, (gz + def.cells[2] / 2) * cs)
 		local roadOk = def.isRoad or Config.HasRoad(def, gx, gz, isRoadCell)
-		ghost.Color = (footprintOwned(def, gx, gz) and state.coins >= def.cost and roadOk) and GREEN or RED
+		local landOk = Landschap.Past(def, gx, gz)
+		ghost.Color = (footprintOwned(def, gx, gz) and landOk and state.coins >= Landschap.Kosten(def, gx, gz) and roadOk) and GREEN or RED
 		if rangePart then
 			rangePart.Position = Vector3.new(ghost.Position.X, 0.45, ghost.Position.Z)
 		end
@@ -3671,8 +4130,8 @@ RunService.RenderStepped:Connect(function()
 		if dragging and def.isRoad then
 			dragTo(gx, gz)
 			if infoLabel then
-				infoLabel.Text = string.format("%d stukken weg · 💰 %s", #dragCells, fmt(#dragCells * def.cost))
-				infoLabel.TextColor3 = state.coins >= #dragCells * def.cost and GREEN or RED
+				infoLabel.Text = string.format("%d stukken weg · 💰 %s", #dragCells, fmt(dragCost))
+				infoLabel.TextColor3 = state.coins >= dragCost and GREEN or RED
 			end
 		else
 			updatePreview(def, gx, gz)
@@ -3735,12 +4194,12 @@ UserInputService.InputBegan:Connect(function(input, processed)
 		lastTouch = nil
 		clearDrag()
 		dragging = true
-		local p = mouse.Hit.Position
+		local p = pointer() or mouse.Hit.Position
 		local gx, gz = Config.SnapCell(selected, p.X, p.Z)
 		addDragCell(gx, gz)
 	elseif input.UserInputType == Enum.UserInputType.MouseButton1 and mode then
 		lastTouch = nil
-		act(mouse.Hit.Position)
+		act(pointer() or mouse.Hit.Position)
 	elseif input.UserInputType == Enum.UserInputType.Touch then
 		touchStart = Vector2.new(input.Position.X, input.Position.Y)
 		touchTime = os.clock()
@@ -3793,7 +4252,259 @@ UserInputService.InputChanged:Connect(function(input)
 end)
 ]==])
 
+put("LocalScript", "Verkeer", SPS, [==[
+-- Verkeer: af en toe rijden er autootjes en busjes over je wegen en bruggen.
+-- Dit gebeurt alleen op je eigen scherm, zodat de server er niets van merkt.
+-- Hoe meer weg je hebt, hoe meer auto's er rijden (maximaal MAX tegelijk).
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+
+local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
+local player = Players.LocalPlayer
+
+local CS = Config.CellSize
+local SNELHEID = 14 -- studs per seconde
+local BAAN = 1.5 -- we rijden rechts: zoveel studs naast het midden van de weg
+local WEGHOOGTE = 0.6 -- bovenkant van het asfalt
+local MAX = 12 -- nooit meer auto's dan dit
+local WEG_PER_AUTO = 10 -- per 10 stukken weg mag er een auto bij
+
+local KLEUREN = {
+	Color3.fromRGB(220, 60, 50),
+	Color3.fromRGB(60, 120, 220),
+	Color3.fromRGB(255, 200, 40),
+	Color3.fromRGB(80, 180, 90),
+	Color3.fromRGB(245, 245, 245),
+	Color3.fromRGB(40, 40, 50),
+	Color3.fromRGB(255, 140, 40),
+	Color3.fromRGB(170, 90, 200),
+}
+local DIRS = { Vector3.new(1, 0, 0), Vector3.new(-1, 0, 0), Vector3.new(0, 0, 1), Vector3.new(0, 0, -1) }
+
+local carFolder = Instance.new("Folder")
+carFolder.Name = "Verkeer"
+carFolder.Parent = workspace
+
+-- Welke vakjes zijn weg? We lezen de eigen stad uit (de server zet BuildingId, GX en GZ).
+local wegen: { [string]: boolean } = {}
+local wegLijst: { Vector3 } = {}
+local vuil = true
+local stad: Instance? = nil
+
+local function k(x: number, z: number): string
+	return x .. "," .. z
+end
+
+local function isWeg(x: number, z: number): boolean
+	return wegen[k(x, z)] == true
+end
+
+local function wegenLezen()
+	wegen, wegLijst = {}, {}
+	if stad then
+		for _, m in stad:GetChildren() do
+			if m:GetAttribute("BuildingId") == "Road" then
+				local gx, gz = m:GetAttribute("GX"), m:GetAttribute("GZ")
+				if gx and gz then
+					wegen[k(gx, gz)] = true
+					table.insert(wegLijst, Vector3.new(gx, 0, gz))
+				end
+			end
+		end
+	end
+	vuil = false
+end
+
+task.spawn(function()
+	while not stad do
+		stad = workspace:FindFirstChild("Stad_" .. player.Name)
+		if not stad then
+			task.wait(1)
+		end
+	end
+	local function markeer()
+		vuil = true
+	end
+	stad.ChildAdded:Connect(markeer)
+	stad.ChildRemoved:Connect(markeer)
+	vuil = true
+end)
+
+-- Een auto (of soms een busje) van een paar blokjes. Voorkant = -Z.
+local function maakAuto()
+	local bus = math.random() < 0.15
+	local L = bus and 6.6 or 4.4
+	local W = 2.6
+	local H = bus and 2.6 or 1.2
+	local kleur = bus and Color3.fromRGB(255, 205, 40) or KLEUREN[math.random(#KLEUREN)]
+	local auto = { parts = {}, offsets = {}, base = {} }
+	local function blok(name, size, offset, color, material, transparency)
+		local p = Instance.new("Part")
+		p.Name = name
+		p.Anchored = true
+		p.CanCollide = false
+		p.CanQuery = false
+		p.CanTouch = false
+		p.Size = size
+		p.Color = color
+		p.Material = material or Enum.Material.SmoothPlastic
+		p.Transparency = 1 -- eerst onzichtbaar, daarna langzaam tevoorschijn
+		p.Parent = carFolder
+		table.insert(auto.parts, p)
+		table.insert(auto.offsets, CFrame.new(offset))
+		table.insert(auto.base, transparency or 0)
+	end
+	blok("Wielen", Vector3.new(W + 0.2, 0.9, L - 1.6), Vector3.new(0, 0.45, 0), Color3.fromRGB(30, 30, 30))
+	blok("Romp", Vector3.new(W, H, L), Vector3.new(0, 0.6 + H / 2, 0), kleur)
+	if bus then
+		blok("Ramen", Vector3.new(W + 0.05, 0.8, L - 1.2), Vector3.new(0, 0.6 + H - 0.7, 0.2), Color3.fromRGB(170, 215, 255), Enum.Material.Glass, 0.1)
+	else
+		blok("Cabine", Vector3.new(W - 0.3, 0.9, L * 0.5), Vector3.new(0, 0.6 + H + 0.45, 0.3), Color3.fromRGB(170, 215, 255), Enum.Material.Glass, 0.15)
+	end
+	blok("Lampen", Vector3.new(W - 0.6, 0.3, 0.1), Vector3.new(0, 0.6 + H * 0.5, -L / 2 - 0.05), Color3.fromRGB(255, 245, 200), Enum.Material.Neon)
+	return auto
+end
+
+local autos = {}
+
+-- Welke kant gaat de auto op na dit vakje? Liefst rechtdoor, nooit terug.
+local function kiesRichting(x: number, z: number, binnen: Vector3): Vector3?
+	local opties = {}
+	for _, d in DIRS do
+		if d ~= -binnen and isWeg(x + d.X, z + d.Z) then
+			table.insert(opties, d)
+			if d == binnen then
+				table.insert(opties, d) -- rechtdoor telt dubbel
+			end
+		end
+	end
+	if #opties == 0 then
+		return nil
+	end
+	return opties[math.random(#opties)]
+end
+
+local function nieuweAuto()
+	if #wegLijst == 0 then
+		return
+	end
+	-- Een paar keer proberen een stuk weg te vinden met een buurweg
+	for _ = 1, 6 do
+		local c = wegLijst[math.random(#wegLijst)]
+		local buren = {}
+		for _, d in DIRS do
+			if isWeg(c.X - d.X, c.Z - d.Z) then
+				table.insert(buren, d)
+			end
+		end
+		if #buren > 0 then
+			local binnen = buren[math.random(#buren)]
+			local uit = kiesRichting(c.X, c.Z, binnen)
+			if uit then
+				local auto = maakAuto()
+				auto.cell = c
+				auto.binnen = binnen
+				auto.uit = uit
+				auto.t = 0
+				auto.zicht = 0
+				auto.weg = false
+				auto.over = math.random(20, 60) -- zoveel vakjes rijdt hij, dan gaat hij "naar huis"
+				table.insert(autos, auto)
+				return
+			end
+		end
+	end
+end
+
+local function opruimen(auto)
+	for _, p in auto.parts do
+		p:Destroy()
+	end
+end
+
+local cfs = {}
+local volgende = 0
+
+RunService.Heartbeat:Connect(function(dt)
+	if vuil then
+		wegenLezen()
+	end
+	local doel = #wegLijst >= 4 and math.min(MAX, math.ceil(#wegLijst / WEG_PER_AUTO)) or 0
+	volgende -= dt
+	if volgende <= 0 then
+		volgende = 1.5 + math.random() * 3 -- af en toe een nieuwe auto
+		if #autos < doel then
+			nieuweAuto()
+		end
+	end
+
+	for i = #autos, 1, -1 do
+		local a = autos[i]
+		-- Weg onder de auto gesloopt? Dan verdwijnt hij.
+		if not isWeg(a.cell.X, a.cell.Z) then
+			a.weg = true
+		end
+		a.zicht = math.clamp(a.zicht + (a.weg and -dt or dt) * 2, 0, 1)
+		if a.weg and a.zicht <= 0 then
+			opruimen(a)
+			table.remove(autos, i)
+			continue
+		end
+		local midden = Vector3.new((a.cell.X + 0.5) * CS, WEGHOOGTE, (a.cell.Z + 0.5) * CS)
+		local p0 = midden - a.binnen * (CS / 2)
+		local p2 = midden + a.uit * (CS / 2)
+		local lengte = a.binnen == a.uit and CS or CS * 0.8
+		if not a.weg or a.zicht > 0 then
+			a.t += SNELHEID * dt / lengte
+		end
+		if a.t >= 1 then
+			-- Door naar het volgende vakje
+			local volgendVak = a.cell + a.uit
+			a.over -= 1
+			if not isWeg(volgendVak.X, volgendVak.Z) or a.over <= 0 then
+				a.weg = true
+				a.t = 1
+			else
+				local uit = kiesRichting(volgendVak.X, volgendVak.Z, a.uit)
+				if uit then
+					a.cell, a.binnen, a.uit, a.t = volgendVak, a.uit, uit, a.t - 1
+				else
+					a.weg = true -- doodlopende weg: de auto verdwijnt
+					a.t = 1
+				end
+			end
+			midden = Vector3.new((a.cell.X + 0.5) * CS, WEGHOOGTE, (a.cell.Z + 0.5) * CS)
+			p0 = midden - a.binnen * (CS / 2)
+			p2 = midden + a.uit * (CS / 2)
+		end
+		-- Mooie bocht door het midden van het vakje (een Bezier-boogje)
+		local t = math.clamp(a.t, 0, 1)
+		local pos = (1 - t) ^ 2 * p0 + 2 * (1 - t) * t * midden + t ^ 2 * p2
+		local richting = 2 * (1 - t) * (midden - p0) + 2 * t * (p2 - midden)
+		if richting.Magnitude < 0.01 then
+			richting = a.uit
+		end
+		richting = richting.Unit
+		local rechts = Vector3.new(-richting.Z, 0, richting.X)
+		pos += rechts * BAAN
+		local cf = CFrame.lookAt(pos, pos + richting)
+		table.clear(cfs)
+		for j, p in a.parts do
+			cfs[j] = cf * a.offsets[j]
+			p.Transparency = 1 - (1 - a.base[j]) * a.zicht
+		end
+		workspace:BulkMoveTo(a.parts, cfs, Enum.BulkMoveMode.FireCFrameChanged)
+	end
+end)
+]==])
+
 local base = workspace:FindFirstChild("Baseplate")
 if base then base:Destroy() end
+-- Het grijze startblok weg (het spel maakt zelf een onzichtbare startplek)
+for _, d in workspace:GetDescendants() do
+	if d:IsA("SpawnLocation") then d:Destroy() end
+end
 
 print("Loaden City Tycoon geinstalleerd! Druk op Play.")
