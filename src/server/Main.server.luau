@@ -195,14 +195,36 @@ end
 
 
 -- Hoe elk gebouw eruitziet staat in ReplicatedStorage.Shared.Gebouwen (per gebouwtype een functie).
-local function buildModel(s: State, def, gx: number, gz: number)
-	Gebouwen.Bouw(def, gx, gz, s.cur)
+local function buildModel(s: State, def, gx: number, gz: number, facing: number?)
+	Gebouwen.Bouw(def, gx, gz, s.cur, facing)
 end
 
 -- Wegen en centrales ---------------------------------------------------------------
 local function isRoadAt(s: State, x: number, z: number): boolean
 	local rec = s.occ[key(x, z)]
 	return rec ~= nil and rec.def.isRoad == true
+end
+
+-- Aan welke kant ligt de meeste weg? Daar komt de voordeur.
+-- 0 = -Z, 1 = +Z, 2 = -X, 3 = +X (zie Gebouwen). Geen weg: nil.
+local function roadFacing(s: State, def, gx: number, gz: number): number?
+	local w, d = def.cells[1], def.cells[2]
+	local counts = { [0] = 0, [1] = 0, [2] = 0, [3] = 0 }
+	for x = gx, gx + w - 1 do
+		if isRoadAt(s, x, gz - 1) then counts[0] += 1 end
+		if isRoadAt(s, x, gz + d) then counts[1] += 1 end
+	end
+	for z = gz, gz + d - 1 do
+		if isRoadAt(s, gx - 1, z) then counts[2] += 1 end
+		if isRoadAt(s, gx + w, z) then counts[3] += 1 end
+	end
+	local best, bestCount = nil, 0
+	for side = 0, 3 do
+		if counts[side] > bestCount then
+			best, bestCount = side, counts[side]
+		end
+	end
+	return best
 end
 
 local DIRS = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } }
@@ -345,6 +367,15 @@ local function updateRec(s: State, rec)
 	rec.connected = Config.HasRoad(rec.def, rec.gx, rec.gz, function(x, z)
 		return isRoadAt(s, x, z)
 	end)
+	-- Voordeur naar de weg: draai het gebouw als er aan een andere kant (meer) weg ligt.
+	if rec.def.cat ~= Config.CatPower then
+		local facing = roadFacing(s, rec.def, rec.gx, rec.gz)
+		if facing and facing ~= rec.facing then
+			rec.facing = facing
+			rec.model:ClearAllChildren() -- ook het "Geen weg!"-bordje; dat komt hieronder zo nodig terug
+			Gebouwen.Bouw(rec.def, rec.gx, rec.gz, rec.model, facing)
+		end
+	end
 	setNoRoadSign(rec, not rec.connected)
 	local mult = Config.NeighborEffects(rec.def, rec.gx, rec.gz, function(x, z)
 		return s.occ[key(x, z)]
@@ -411,14 +442,16 @@ local function addBuilding(s: State, def, gx: number, gz: number, skipRecalc: bo
 	model:SetAttribute("GZ", gz)
 	model.Parent = s.folder
 	s.cur = model
+	local facing = 0
 	if def.cat == Config.CatPower then
 		buildInfra(s, def, gx, gz)
 	elseif not def.isRoad then
-		buildModel(s, def, gx, gz)
+		facing = roadFacing(s, def, gx, gz) or 0
+		buildModel(s, def, gx, gz, facing)
 	end
 	s.cur = s.folder
 
-	local rec = { id = def.id, gx = gx, gz = gz, def = def, model = model, income = 0, base = 0, connected = false }
+	local rec = { id = def.id, gx = gx, gz = gz, def = def, model = model, income = 0, base = 0, connected = false, facing = facing }
 	for x = gx, gx + def.cells[1] - 1 do
 		for z = gz, gz + def.cells[2] - 1 do
 			s.occ[key(x, z)] = rec

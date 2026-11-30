@@ -494,15 +494,25 @@ Gebouwen.Kleur = KLEUR
 local Kit = {}
 Kit.__index = Kit
 
-function Kit.new(def, gx: number, gz: number, parent: Instance)
+-- Richting van de voordeur (waar de weg ligt):
+--   0 = -Z (standaard), 1 = +Z, 2 = -X, 3 = +X
+-- Het gebouw wordt in zijn eigen assenstelsel gebouwd (voorkant altijd -Z) en daarna gedraaid.
+local DRAAI = { [0] = 0, [1] = math.pi, [2] = math.pi / 2, [3] = -math.pi / 2 }
+
+function Kit.new(def, gx: number, gz: number, parent: Instance, richting: number?)
 	local cs = Config.CellSize
 	local k = setmetatable({}, Kit)
+	richting = DRAAI[richting or 0] and richting or 0
 	k.def = def
 	k.v = def.variant or 0
-	k.w = def.cells[1] * cs - 0.6
-	k.d = def.cells[2] * cs - 0.6
+	local cx, cz = def.cells[1], def.cells[2]
+	if richting >= 2 then
+		cx, cz = cz, cx -- een kwartslag gedraaid: breedte en diepte wisselen
+	end
+	k.w = cx * cs - 0.6
+	k.d = cz * cs - 0.6
 	k.h = def.height
-	k.base = CFrame.new((gx + def.cells[1] / 2) * cs, 0.2, (gz + def.cells[2] / 2) * cs)
+	k.base = CFrame.new((gx + def.cells[1] / 2) * cs, 0.2, (gz + def.cells[2] / 2) * cs) * CFrame.Angles(0, DRAAI[richting], 0)
 	k.parent = parent
 	k.count = 0
 	k.top = 0
@@ -538,11 +548,48 @@ end
 
 -- Maak het gebouw kleiner dan het vakje, zodat er voor de deur ruimte is voor een stoep,
 -- luifel of terras zonder dat het in het vakje van de buren steekt.
-function Kit:krimp(voor: number, zij: number?)
-	self.d -= voor
+function Kit:krimp(voor: number, zij: number?, achter: number?)
+	achter = achter or 0
+	self.d -= voor + achter
 	self.w -= 2 * (zij or 0)
-	self.base = self.base * CFrame.new(0, 0, voor / 2)
+	self.base = self.base * CFrame.new(0, 0, (voor - achter) / 2)
 	self.voor = (self.voor or 0) + voor
+end
+
+-- Tuintje rond een vrijstaand huis. Roep dit aan VOOR k:krimp, dan is het hele vakje nog beschikbaar.
+-- deurX = waar de deur komt (voor het tuinpad). o.achter = false: geen haag achter.
+function Kit:tuin(deurX: number, o)
+	o = o or {}
+	local w, d = self.w, self.d
+	local haag = KLEUR.groen:Lerp(BLACK, 0.2)
+	local hek = o.hek or KLEUR.kozijn
+	self:detail("Gazon", w, 0.3, d, 0, 0.15, 0, rgb(120, 205, 95), M.Grass)
+	-- pad van de voordeur naar de straat
+	self:detail("Tuinpad", 1.4, 0.34, o.padLengte or 2.2, deurX, 0.17, -d / 2 + (o.padLengte or 2.2) / 2, rgb(215, 200, 170), M.Pebble)
+	-- haag langs de zijkanten (en achter)
+	for _, s in { -1, 1 } do
+		self:detail("Haag", 0.6, 1, d - 1.4, s * (w / 2 - 0.3), 0.5, 0.4, haag, M.Grass)
+	end
+	if o.achter ~= false then
+		self:detail("Haag", w, 1, 0.6, 0, 0.5, d / 2 - 0.3, haag, M.Grass)
+	end
+	-- wit hekje aan de voorkant, met een opening voor het pad
+	local links, rechts = -w / 2, deurX - 0.8
+	if rechts - links > 0.3 then
+		self:detail("Hekje", rechts - links, 0.8, 0.2, (links + rechts) / 2, 0.55, -d / 2 + 0.15, hek)
+	end
+	links, rechts = deurX + 0.8, w / 2
+	if rechts - links > 0.3 then
+		self:detail("Hekje", rechts - links, 0.8, 0.2, (links + rechts) / 2, 0.55, -d / 2 + 0.15, hek)
+	end
+	-- bloemen en een brievenbus
+	local bloemen = { rgb(255, 110, 150), rgb(255, 215, 70), rgb(170, 120, 255), rgb(255, 150, 60) }
+	local bx = deurX > 0 and -w / 2 + 1.1 or w / 2 - 1.1
+	for i = 0, 2 do
+		self:bol("Bloem", 0.6, bx + (i - 1) * 0.6 * (deurX > 0 and 1 or -1), 0.55, -d / 2 + 0.9 + (i % 2) * 0.4, bloemen[(self.v + i) % #bloemen + 1])
+	end
+	self:detail("Brievenbuspaal", 0.2, 1.2, 0.2, deurX - 1.2, 0.6, -d / 2 + 0.35, KLEUR.donker)
+	self:detail("Brievenbus", 0.5, 0.45, 0.7, deurX - 1.2, 1.35, -d / 2 + 0.35, KLEUR.rood)
 end
 
 function Kit:add(class: string, name: string, size: Vector3, cf: CFrame, color: Color3, material: Enum.Material?, fijn: boolean?): BasePart
@@ -866,27 +913,29 @@ end
 -- Wonen ---------------------------------------------------------------------------
 
 function Types.House(k)
-	k:krimp(1.4, 0.45)
-	local w, h, v = k.w, k.h, k.v
+	local v = k.v
+	local deurX = (v % 3 == 2) and -1.2 or 0
+	k:tuin(deurX, { padLengte = 2.2 })
+	k:krimp(2.1, 0.9, 0.8)
+	local w, h = k.w, k.h
 	local hw = math.max(4.4, h * 0.62)
 	local twee = hw >= 7.6
 	local stijg = math.max(2.6, h - hw + 1.5)
 	k:sokkel()
 	k:muur(hw, nil, v % 4 == 1 and M.Brick or nil)
-	local deurX = (v % 3 == 2) and -w * 0.2 or 0
 	local luiken = v % 4 == 3 and k.roof or nil
-	k:deur(deurX, { kleur = kies(k, { KLEUR.deur, rgb(60, 110, 70), rgb(160, 50, 50), rgb(60, 80, 140) }) })
+	k:deur(deurX, { breed = 1.4, kleur = kies(k, { KLEUR.deur, rgb(60, 110, 70), rgb(160, 50, 50), rgb(60, 80, 140) }) })
 	local yr = twee and 2.3 or math.min(2.4, hw * 0.52)
 	if deurX == 0 then
 		for _, s in { -1, 1 } do
-			k:raam(s * w * 0.3, yr, 1.4, 1.6, { kruis = true, bank = true })
+			k:raam(s * w * 0.33, yr, 1.2, 1.6, { kruis = true, bank = true })
 		end
 	else
-		k:raam(w * 0.18, yr, 2.2, 1.6, { kruis = true, bank = true, luiken = luiken })
+		k:raam(1, yr, 1.6, 1.6, { kruis = true, bank = true, luiken = luiken })
 	end
 	k:raam(0, yr, 1.6, 1.6, { zij = true, kruis = true, bank = true })
 	if twee then
-		k:ramenRij(2, w * 0.6, hw * 0.5 + 2.6, 1.4, 1.5, { kruis = true, luiken = luiken })
+		k:ramenRij(2, w * 0.6, hw * 0.5 + 2.6, 1.2, 1.5, { kruis = true, luiken = luiken })
 	end
 	local nokDiep = v % 2 == 1
 	k:zadeldak(hw, stijg, { nokDiep = nokDiep })
@@ -894,25 +943,29 @@ function Types.House(k)
 		k:raam(0, hw + stijg * 0.35, 1, 1, { zij = not nokDiep })
 	end
 	if v % 3 ~= 1 then
-		k:schoorsteen(w * 0.25, 0.8, hw, hw + stijg + 1)
+		k:schoorsteen(w * 0.25, 0.5, hw, hw + stijg + 1)
 	end
 end
 
 function Types.Bungalow(k)
-	k:krimp(1.4, 0.5)
+	local deurX = -1.7
+	k:tuin(deurX, { padLengte = 2.1 })
+	k:krimp(2, 0.9, 0.7)
 	local w, h, v = k.w, k.h, k.v
 	local hw = math.max(3.8, h * 0.66)
 	k:sokkel(0.5)
 	k:muur(hw, nil, v % 3 == 0 and M.WoodPlanks or nil)
-	k:deur(-w * 0.28, { hoog = math.min(3.2, hw - 0.4), kleur = kies(k, { KLEUR.deur, rgb(70, 120, 150), rgb(200, 170, 80) }) })
-	k:raam(w * 0.15, hw * 0.55, 3.2, 1.6, { kruis = true, bank = true })
-	k:raam(0, hw * 0.55, 2.4, 1.5, { zij = true, kruis = true })
-	k:zadeldak(hw, math.max(1.8, h - hw + 0.8), { over = 0.7 })
+	k:deur(deurX, { breed = 1.4, hoog = math.min(3.2, hw - 0.4), kleur = kies(k, { KLEUR.deur, rgb(70, 120, 150), rgb(200, 170, 80) }) })
+	k:raam(1.1, hw * 0.55, 2.4, 1.6, { kruis = true, bank = true })
+	k:raam(0, hw * 0.55, 1.6, 1.5, { zij = true, kruis = true })
+	k:zadeldak(hw, math.max(1.8, h - hw + 0.8), { over = 0.6 })
 	k:schoorsteen(-w * 0.25, 1, hw, h + 1.2)
 end
 
 function Types.Villa(k)
-	k:krimp(2.2, 0.4)
+	k:tuin(k.w * 0.12, { padLengte = 2.6 })
+	k:boom(-k.w / 2 + 1.6, k.d / 2 - 1.6, 0.7)
+	k:krimp(2.4, 0.9, 1.4)
 	local w, d, h, v = k.w, k.d, k.h, k.v
 	local hw = math.max(7.5, h * 0.7)
 	local stijg = math.max(3, h - hw + 2)
@@ -934,7 +987,6 @@ function Types.Villa(k)
 	k:ramenRij(2, d * 0.6, hw * 0.72, 1.6, 1.6, { zij = true, kruis = true })
 	k:zadeldak(hw, stijg)
 	k:schoorsteen(-w * 0.3, d * 0.15, hw, hw + stijg + 1.2)
-	k:boom(-w / 2 + 1.2, -d / 2 - 0.6, 0.55)
 end
 
 function Types.Townhouse(k)
@@ -943,18 +995,25 @@ function Types.Townhouse(k)
 	local cols = { rgb(240, 160, 140), rgb(170, 205, 235), rgb(245, 225, 140), rgb(200, 230, 190), rgb(230, 190, 230) }
 	local hw = math.max(6.5, h * 0.68)
 	local stijg = math.max(3, h - hw + 2)
-	local ub = w / 3
+	-- Normaal drie huizen naast elkaar. Staat de weg aan de smalle kant, dan past er maar één.
+	local n = math.max(1, math.floor(w / 7 + 0.5))
+	local ub = w / n
 	k:sokkel(0.5)
-	for i = -1, 1 do
+	for j = 1, n do
+		local i = j - (n + 1) / 2
 		local x = i * ub
-		local kleur = cols[(v + i + 1) % #cols + 1]
-		k:blok("Huis", ub - 0.1, hw, d, x, hw / 2, 0, kleur, (v + i) % 3 == 0 and M.Brick or nil)
+		local kleur = cols[(v + j) % #cols + 1]
+		k:blok("Huis", ub - 0.1, hw, d, x, hw / 2, 0, kleur, (v + j) % 3 == 0 and M.Brick or nil)
 		k:deur(x - ub * 0.22, { kleur = kleur:Lerp(BLACK, 0.45), hoog = 3.3 })
 		k:raam(x + ub * 0.17, 2.3, 2.2, 1.6, { bank = true })
 		k:ramenRij(2, ub * 0.6, hw * 0.5 + 2.4, 1.3, 1.6, { x = x })
-		local hs = stijg + (i == 0 and 0.8 or 0)
+		local hs = stijg + ((n == 3 and i == 0) and 0.8 or 0)
 		k:zadeldak(hw, hs, { nokDiep = true, breed = ub - 0.1, x = x, over = 0.3, gevel = kleur, kleur = k.roof })
 		k:raam(x, hw + hs * 0.35, 0.9, 1, {})
+	end
+	if n == 1 then
+		k:ramenRij(math.floor(d / 6), d * 0.7, 2.4, 1.4, 1.6, { zij = true, bank = true })
+		k:ramenRij(math.floor(d / 6), d * 0.7, hw * 0.5 + 2.4, 1.3, 1.6, { zij = true })
 	end
 end
 
@@ -1087,17 +1146,18 @@ function Types.Market(k)
 	k:detail("Plein", w, 0.3, d, 0, 0.15, 0, rgb(200, 190, 170), M.Cobblestone)
 	local doeken = { rgb(230, 70, 70), rgb(70, 170, 90), rgb(240, 180, 50), rgb(70, 130, 210) }
 	local fruit = { rgb(240, 80, 60), rgb(250, 200, 50), rgb(120, 200, 70), rgb(240, 140, 40) }
+	local kb = math.min(5.6, w * 0.27) -- breedte van een kraam
 	for i = -1, 1 do
 		for _, rij in { -1, 1 } do
 			local x, z = i * w * 0.31, rij * d * 0.24
 			local c = doeken[(k.v + i + rij + 4) % #doeken + 1]
-			k:detail("Kraam", 5.6, 2.4, 2.6, x, 1.5, z, rgb(150, 105, 70), M.Wood)
-			k:detail("Waar", 5, 0.5, 2, x, 2.95, z, fruit[(i + rij + 4) % #fruit + 1])
+			k:detail("Kraam", kb, 2.4, 2.6, x, 1.5, z, rgb(150, 105, 70), M.Wood)
+			k:detail("Waar", kb - 0.6, 0.5, 2, x, 2.95, z, fruit[(i + rij + 4) % #fruit + 1])
 			for _, s in { -1, 1 } do
-				k:detail("Paal", 0.3, h + 1.6, 0.3, x + s * 2.6, (h + 1.6) / 2 + 0.3, z, KLEUR.grijs)
+				k:detail("Paal", 0.3, h + 1.6, 0.3, x + s * kb / 2, (h + 1.6) / 2 + 0.3, z, KLEUR.grijs)
 			end
-			k:detail("Doek", 6.4, 0.3, 3.6, x, h + 2, z, c, M.Fabric)
-			k:detail("Doekrand", 6.4, 0.6, 0.15, x, h + 1.7, z - 1.8, WHITE, M.Fabric)
+			k:detail("Doek", kb + 0.8, 0.3, 3.6, x, h + 2, z, c, M.Fabric)
+			k:detail("Doekrand", kb + 0.8, 0.6, 0.15, x, h + 1.7, z - 1.8, WHITE, M.Fabric)
 		end
 	end
 end
@@ -1520,7 +1580,7 @@ function Types.Warehouse(k)
 	k:muur(h, nil, M.CorrodedMetal)
 	k:detail("Laadperron", w, 1.2, 2, 0, 0.6, -d / 2 - 1, rgb(160, 160, 160), M.Concrete)
 	for i = -1, 1 do
-		k:poort(i * w * 0.3, 5, 5.2, kies(k, { rgb(240, 180, 40), rgb(70, 120, 190), rgb(200, 70, 60) }))
+		k:poort(i * w * 0.3, math.min(5, w * 0.24), 5.2, kies(k, { rgb(240, 180, 40), rgb(70, 120, 190), rgb(200, 70, 60) }))
 	end
 	k:detail("Band", w + 0.3, 0.6, d + 0.3, 0, h - 1.4, 0, KLEUR.donker)
 	k:raam(0, h - 2.4, d * 0.6, 1, { zij = true })
@@ -1666,15 +1726,16 @@ end
 -- Bouwen ------------------------------------------------------------------------------
 
 -- Bouwt het model van een gebouw in 'parent'. Geeft het aantal Parts terug.
-function Gebouwen.Bouw(def, gx: number, gz: number, parent: Instance): number
-	local k = Kit.new(def, gx, gz, parent)
+-- richting: kant van de voordeur, zie Kit.new (0 = -Z, 1 = +Z, 2 = -X, 3 = +X).
+function Gebouwen.Bouw(def, gx: number, gz: number, parent: Instance, richting: number?): number
+	local k = Kit.new(def, gx, gz, parent, richting)
 	local bouwer = Types[def.arch] or Types.Standaard
 	local ok, err = pcall(bouwer, k)
 	if not ok then
 		-- nooit het hele spel laten vastlopen op één model: zet dan een simpel blok neer
 		warn("Gebouw " .. tostring(def.arch) .. " kon niet gebouwd worden: " .. tostring(err))
 		parent:ClearAllChildren()
-		k = Kit.new(def, gx, gz, parent)
+		k = Kit.new(def, gx, gz, parent, richting)
 		k:muur(math.max(1, def.height))
 	end
 	-- Prestige: dure uitvoeringen krijgen een gouden ster bovenop
@@ -1944,14 +2005,36 @@ end
 
 
 -- Hoe elk gebouw eruitziet staat in ReplicatedStorage.Shared.Gebouwen (per gebouwtype een functie).
-local function buildModel(s: State, def, gx: number, gz: number)
-	Gebouwen.Bouw(def, gx, gz, s.cur)
+local function buildModel(s: State, def, gx: number, gz: number, facing: number?)
+	Gebouwen.Bouw(def, gx, gz, s.cur, facing)
 end
 
 -- Wegen en centrales ---------------------------------------------------------------
 local function isRoadAt(s: State, x: number, z: number): boolean
 	local rec = s.occ[key(x, z)]
 	return rec ~= nil and rec.def.isRoad == true
+end
+
+-- Aan welke kant ligt de meeste weg? Daar komt de voordeur.
+-- 0 = -Z, 1 = +Z, 2 = -X, 3 = +X (zie Gebouwen). Geen weg: nil.
+local function roadFacing(s: State, def, gx: number, gz: number): number?
+	local w, d = def.cells[1], def.cells[2]
+	local counts = { [0] = 0, [1] = 0, [2] = 0, [3] = 0 }
+	for x = gx, gx + w - 1 do
+		if isRoadAt(s, x, gz - 1) then counts[0] += 1 end
+		if isRoadAt(s, x, gz + d) then counts[1] += 1 end
+	end
+	for z = gz, gz + d - 1 do
+		if isRoadAt(s, gx - 1, z) then counts[2] += 1 end
+		if isRoadAt(s, gx + w, z) then counts[3] += 1 end
+	end
+	local best, bestCount = nil, 0
+	for side = 0, 3 do
+		if counts[side] > bestCount then
+			best, bestCount = side, counts[side]
+		end
+	end
+	return best
 end
 
 local DIRS = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } }
@@ -2094,6 +2177,15 @@ local function updateRec(s: State, rec)
 	rec.connected = Config.HasRoad(rec.def, rec.gx, rec.gz, function(x, z)
 		return isRoadAt(s, x, z)
 	end)
+	-- Voordeur naar de weg: draai het gebouw als er aan een andere kant (meer) weg ligt.
+	if rec.def.cat ~= Config.CatPower then
+		local facing = roadFacing(s, rec.def, rec.gx, rec.gz)
+		if facing and facing ~= rec.facing then
+			rec.facing = facing
+			rec.model:ClearAllChildren() -- ook het "Geen weg!"-bordje; dat komt hieronder zo nodig terug
+			Gebouwen.Bouw(rec.def, rec.gx, rec.gz, rec.model, facing)
+		end
+	end
 	setNoRoadSign(rec, not rec.connected)
 	local mult = Config.NeighborEffects(rec.def, rec.gx, rec.gz, function(x, z)
 		return s.occ[key(x, z)]
@@ -2160,14 +2252,16 @@ local function addBuilding(s: State, def, gx: number, gz: number, skipRecalc: bo
 	model:SetAttribute("GZ", gz)
 	model.Parent = s.folder
 	s.cur = model
+	local facing = 0
 	if def.cat == Config.CatPower then
 		buildInfra(s, def, gx, gz)
 	elseif not def.isRoad then
-		buildModel(s, def, gx, gz)
+		facing = roadFacing(s, def, gx, gz) or 0
+		buildModel(s, def, gx, gz, facing)
 	end
 	s.cur = s.folder
 
-	local rec = { id = def.id, gx = gx, gz = gz, def = def, model = model, income = 0, base = 0, connected = false }
+	local rec = { id = def.id, gx = gx, gz = gz, def = def, model = model, income = 0, base = 0, connected = false, facing = facing }
 	for x = gx, gx + def.cells[1] - 1 do
 		for z = gz, gz + def.cells[2] - 1 do
 			s.occ[key(x, z)] = rec
