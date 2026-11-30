@@ -62,12 +62,12 @@ Config.TabOrder = { 8, 9, 1, 2, 3, 4, 5, 6, 7 }
 
 -- 40 gebouwtypes x 25 uitvoeringen = 1000 gebouwen.
 -- { key, naam, categorie, cellen, hoogte, kosten, inkomen, inwoners, niveau, kleur, dak }
--- Het inkomen hieronder bepaalt alleen of een soort iets sneller of trager terugverdient
--- dan gemiddeld. Het echte inkomen volgt uit de prijs en Config.Payback (zie onder).
+-- De kolom inkomen wordt niet meer gebruikt: het echte inkomen volgt alleen uit de prijs
+-- (Config.Payback, zie onder). Zo verdient een duurder gebouw altijd meer.
 local ARCHETYPES = {
 	{ "House", "Huisje", 1, { 1, 1 }, 6, 50, 1, 4, 1, { 252, 228, 150 }, { 205, 95, 65 } },
 	{ "Bungalow", "Bungalow", 1, { 1, 1 }, 5, 90, 2, 6, 1, { 200, 230, 200 }, { 150, 90, 70 } },
-	{ "Villa", "Villa", 1, { 2, 2 }, 9, 400, 7, 10, 2, { 255, 235, 205 }, { 170, 70, 60 } },
+	{ "Villa", "Villa", 1, { 2, 2 }, 9, 400, 7, 16, 2, { 255, 235, 205 }, { 170, 70, 60 } },
 	{ "Townhouse", "Rijtjeshuis", 1, { 3, 1 }, 9, 300, 6, 12, 2, { 225, 150, 120 }, { 110, 70, 60 } },
 	{ "Apartment", "Flat", 1, { 2, 2 }, 24, 900, 20, 40, 3, { 214, 160, 110 }, { 120, 120, 130 } },
 	{ "Tower", "Woontoren", 1, { 2, 2 }, 50, 4000, 90, 160, 4, { 170, 190, 215 }, { 90, 90, 110 } },
@@ -144,12 +144,23 @@ Config.Variants = #ADJECTIVES
 
 local FLAT = { Park = true, Pool = true, Funfair = true }
 
--- Terugverdientijd in seconden per stadsniveau: 90 s bij Gehucht, ongeveer 16 minuten bij Utopia.
--- Hogere niveaus verdienen meer per vakje, maar het duurt langer voor ze zich terugbetalen.
-Config.PaybackStart = 90
-Config.PaybackGrowth = 1.4
-function Config.Payback(tier: number): number
-	return Config.PaybackStart * Config.PaybackGrowth ^ (tier - 1)
+-- Inkomen hangt alleen af van de prijs, dus duurder = altijd meer munten per seconde.
+-- Terugverdientijd zonder bonussen: 100 s voor een gebouw van 50 munten,
+-- ongeveer 6 minuten voor 4.000 en 25 minuten voor 500.000.
+-- Stroom en voorzieningen maken dat 2 tot 4 keer zo snel (zie Buren-bonus en stroom).
+Config.PaybackStart = 100
+Config.PaybackGrowth = 0.3
+function Config.Payback(cost: number): number
+	return Config.PaybackStart * (cost / 50) ^ Config.PaybackGrowth
+end
+
+-- Huizen geven ook inwoners en voorzieningen geven bonussen aan anderen,
+-- daarom verdienen ze zelf iets minder.
+Config.CatIncome = { [1] = 0.85, [4] = 0.9 }
+
+function Config.IncomeFor(cost: number, cat: number): number
+	local inc = cost / Config.Payback(cost) * (Config.CatIncome[cat] or 1)
+	return math.max(0.1, math.floor(inc * 10 + 0.5) / 10)
 end
 
 local function rgb(c)
@@ -160,8 +171,6 @@ Config.Buildings = {}
 Config.ById = {}
 for a, row in ARCHETYPES do
 	local key, name, cat, cells, height, cost, income, pop, tier, body, roof = table.unpack(row)
-	-- Iets sneller of trager dan gemiddeld (40 s in de tabel), maar nooit veel.
-	local speed = math.clamp((cost / income) / 40, 0.85, 1.2)
 	for v = 0, Config.Variants - 1 do
 		local pal = PALETTES[(v * 5 + a * 3) % #PALETTES + 1]
 		local vTier = math.min(#Config.Tiers, tier + v // 6)
@@ -175,8 +184,8 @@ for a, row in ARCHETYPES do
 			cells = cells,
 			height = FLAT[key] and height or math.floor(height * (1 + 0.045 * v) + 0.5),
 			cost = vCost,
-			income = math.max(1, math.floor(vCost / (Config.Payback(vTier) * speed) + 0.5)),
-			pop = math.floor(pop * 1.1 ^ v + 0.5),
+			income = Config.IncomeFor(vCost, cat),
+			pop = math.floor(pop * 1.14 ^ v + 0.5), -- groeit iets sneller dan de prijs
 			tier = vTier,
 			color = v == 0 and rgb(body) or rgb(pal[1]),
 			roof = roof and (v == 0 and rgb(roof) or rgb(pal[2])) or nil,
@@ -192,9 +201,9 @@ end
 -- Wegen en energie ----------------------------------------------------------------
 -- Net als in SimCity: elk gebouw moet aan een weg liggen, anders verdient het niets.
 -- Gebouwen gebruiken stroom (⚡). Centrales maken stroom. Is er te weinig stroom,
--- dan verdienen alle gebouwen die stroom nodig hebben minder.
+-- dan krijgen gebouwen minder stroom-bonus.
 Config.BaseStroom = 10 -- gratis stroom van het net, genoeg voor de eerste huisjes
-Config.MinStroomFactor = 0.3 -- zonder stroom verdient een gebouw nog 30%
+Config.StroomBonus = 0.5 -- gebouw met stroom verdient 50% meer
 
 local function extra(def)
 	table.insert(Config.Buildings, def)
@@ -282,13 +291,11 @@ function Config.HasRoad(def, gx: number, gz: number, isRoad): boolean
 	return false
 end
 
--- Hoeveel verdienen gebouwen nog bij deze hoeveelheid stroom?
+-- Vermenigvuldiger voor gebouwen die stroom gebruiken: 1,5 bij genoeg stroom,
+-- minder als er te weinig is (bij helemaal geen stroom 1, dus nooit minder dan normaal).
 function Config.StroomFactor(supply: number, demand: number): number
-	if demand <= supply then
-		return 1
-	end
-	local r = supply / demand
-	return Config.MinStroomFactor + (1 - Config.MinStroomFactor) * r
+	local r = demand <= 0 and 1 or math.min(1, supply / demand)
+	return 1 + Config.StroomBonus * r
 end
 
 -- Buren-bonus ---------------------------------------------------------------------
@@ -305,12 +312,12 @@ Config.NeighborRules = {
 	{ naam = "Industrie", van = { cat = { [6] = true } }, voor = WONEN, bonus = -0.25, afstand = 1 },
 	{ naam = "Kerkje", van = { arch = { Church = true } }, voor = WONEN, bonus = 0.15, afstand = 2 },
 	-- Voorzieningen met een bereik (in vakjes; een stuk land is 6 vakjes breed)
-	{ naam = "Politie", van = { arch = { Police = true } }, voor = GEBOUWEN, bonus = 0.15, afstand = 6, voorziening = true },
-	{ naam = "Brandweer", van = { arch = { Firestation = true } }, voor = GEBOUWEN, bonus = 0.15, afstand = 6, voorziening = true },
-	{ naam = "Ziekenhuis", van = { arch = { Hospital = true } }, voor = WONEN, bonus = 0.15, afstand = 8, voorziening = true },
-	{ naam = "School", van = { arch = { School = true, Library = true } }, voor = WONEN, bonus = 0.15, afstand = 6, voorziening = true },
-	{ naam = "Uitgaan", van = { cat = { [5] = true } }, voor = WONEN, bonus = 0.1, afstand = 4, voorziening = true },
-	{ naam = "Winkels", van = { cat = { [2] = true, [3] = true } }, voor = WONEN, bonus = 0.1, afstand = 3, voorziening = true },
+	{ naam = "Politie", van = { arch = { Police = true } }, voor = GEBOUWEN, bonus = 0.25, afstand = 6, voorziening = true },
+	{ naam = "Brandweer", van = { arch = { Firestation = true } }, voor = GEBOUWEN, bonus = 0.25, afstand = 6, voorziening = true },
+	{ naam = "Ziekenhuis", van = { arch = { Hospital = true } }, voor = WONEN, bonus = 0.25, afstand = 8, voorziening = true },
+	{ naam = "School", van = { arch = { School = true, Library = true } }, voor = WONEN, bonus = 0.25, afstand = 6, voorziening = true },
+	{ naam = "Uitgaan", van = { cat = { [5] = true } }, voor = WONEN, bonus = 0.15, afstand = 4, voorziening = true },
+	{ naam = "Winkels", van = { cat = { [2] = true, [3] = true } }, voor = WONEN, bonus = 0.15, afstand = 3, voorziening = true },
 	{ naam = "Vieze lucht", van = { arch = { Coal = true } }, voor = WONEN, bonus = -0.3, afstand = 3 },
 }
 
@@ -3122,11 +3129,12 @@ local function refreshUI()
 	incomeLabel.Text = "+" .. fmt(state.income) .. " per seconde"
 	local supply, demand = state.stroom or 0, state.stroomNodig or 0
 	if demand > supply then
-		local pct = math.floor(Config.StroomFactor(supply, demand) * 100 + 0.5)
-		powerLabel.Text = string.format("⚡ %s / %s  Te weinig stroom! (%d%%)", fmt(demand), fmt(supply), pct)
+		local pct = math.floor((Config.StroomFactor(supply, demand) - 1) * 100 + 0.5)
+		powerLabel.Text = string.format("⚡ %s / %s  Te weinig stroom! (+%d%%)", fmt(demand), fmt(supply), pct)
 		powerLabel.TextColor3 = Color3.fromRGB(190, 40, 40)
 	else
-		powerLabel.Text = string.format("⚡ Stroom: %s van %s gebruikt", fmt(demand), fmt(supply))
+		local pct = math.floor(Config.StroomBonus * 100 + 0.5)
+		powerLabel.Text = string.format("⚡ Stroom %s/%s · inkomen +%d%%", fmt(demand), fmt(supply), pct)
 		powerLabel.TextColor3 = Color3.fromRGB(40, 90, 170)
 	end
 	local noRoad = state.noRoad or 0

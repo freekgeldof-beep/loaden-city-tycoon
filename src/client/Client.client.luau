@@ -359,11 +359,12 @@ local function refreshUI()
 	incomeLabel.Text = "+" .. fmt(state.income) .. " per seconde"
 	local supply, demand = state.stroom or 0, state.stroomNodig or 0
 	if demand > supply then
-		local pct = math.floor(Config.StroomFactor(supply, demand) * 100 + 0.5)
-		powerLabel.Text = string.format("⚡ %s / %s  Te weinig stroom! (%d%%)", fmt(demand), fmt(supply), pct)
+		local pct = math.floor((Config.StroomFactor(supply, demand) - 1) * 100 + 0.5)
+		powerLabel.Text = string.format("⚡ %s / %s  Te weinig stroom! (+%d%%)", fmt(demand), fmt(supply), pct)
 		powerLabel.TextColor3 = Color3.fromRGB(190, 40, 40)
 	else
-		powerLabel.Text = string.format("⚡ Stroom: %s van %s gebruikt", fmt(demand), fmt(supply))
+		local pct = math.floor(Config.StroomBonus * 100 + 0.5)
+		powerLabel.Text = string.format("⚡ Stroom %s/%s · inkomen +%d%%", fmt(demand), fmt(supply), pct)
 		powerLabel.TextColor3 = Color3.fromRGB(40, 90, 170)
 	end
 	local noRoad = state.noRoad or 0
