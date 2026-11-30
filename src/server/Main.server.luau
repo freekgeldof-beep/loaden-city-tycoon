@@ -7,6 +7,7 @@ local Lighting = game:GetService("Lighting")
 
 local Config = require(ReplicatedStorage.Shared.Config)
 local Gebouwen = require(ReplicatedStorage.Shared.Gebouwen)
+local Landschap = require(ReplicatedStorage.Shared.Landschap)
 -- In een niet-gepubliceerde place geeft GetDataStore een fout; dan spelen we zonder opslaan.
 local storeOk, store = pcall(function()
 	return DataStoreService:GetDataStore("LoadenCityTycoonV2")
@@ -41,26 +42,83 @@ local demolishFn = Instance.new("RemoteFunction")
 demolishFn.Name = "Demolish"
 demolishFn.Parent = remotes
 
--- Wereld: grote grasvlakte (een Part mag maximaal 2048 studs zijn, dus tegels) --
+-- Wereld ------------------------------------------------------------------------
 local parcelsFolder = Instance.new("Folder")
 parcelsFolder.Name = "Parcels"
 parcelsFolder.Parent = workspace
 
+-- Het grijze startblok (SpawnLocation) weg; we maken een onzichtbare startplek.
+for _, d in workspace:GetDescendants() do
+	if d:IsA("SpawnLocation") then
+		d:Destroy()
+	end
+end
+do
+	local spawn = Instance.new("SpawnLocation")
+	spawn.Name = "Startplek"
+	spawn.Anchored = true
+	spawn.Neutral = true
+	spawn.Duration = 0
+	spawn.Size = Vector3.new(12, 1, 12)
+	spawn.Position = Vector3.new(Config.ParcelSize / 2, -0.5, Config.ParcelSize / 2)
+	spawn.Transparency = 1
+	spawn.CanQuery = false
+	spawn.Parent = workspace
+end
+
+-- Ver weg, achter de heuvels: een lager grasland (een Part mag maximaal 2048 studs zijn, dus tegels).
+-- Waar het landschap al gemaakt is, zit dit eronder en zie je het niet.
 do
 	local TILE = 2048
 	for ix = -1, 4 do
 		for iz = -1, 2 do
 			local tile = Instance.new("Part")
-			tile.Name = "Gras"
+			tile.Name = "Verre vlakte"
 			tile.Anchored = true
+			tile.CanQuery = false
 			tile.Size = Vector3.new(TILE, 2, TILE)
-			tile.Position = Vector3.new(ix * TILE + TILE / 2, -1, iz * TILE + TILE / 2)
-			tile.Color = Color3.fromRGB(120, 190, 85)
+			tile.Position = Vector3.new(ix * TILE + TILE / 2, -13.5, iz * TILE + TILE / 2)
+			tile.Color = Color3.fromRGB(100, 165, 75)
 			tile.Material = Enum.Material.Grass
 			tile.TopSurface = Enum.SurfaceType.Smooth
 			tile.Parent = workspace
 		end
 	end
+end
+
+-- Landschap: heuvels, rivier en meer per dal. Een dal wordt pas gemaakt als er iemand in de buurt woont.
+local landFolder = Instance.new("Folder")
+landFolder.Name = "Landschap"
+landFolder.Parent = workspace
+Landschap.Sfeer()
+
+local tegels: { [string]: string } = {} -- "i,j" -> "bezig" of "klaar"
+
+local function maakTegel(i: number, j: number)
+	local k = i .. "," .. j
+	if tegels[k] then
+		return
+	end
+	tegels[k] = "bezig"
+	local ok, err = pcall(Landschap.MaakTegel, i, j, landFolder)
+	if not ok then
+		warn("Landschap maken mislukt:", err)
+	end
+	tegels[k] = "klaar"
+end
+
+-- Maakt eerst het eigen dal (en wacht daarop), daarna op de achtergrond de dalen eromheen.
+local function landschapRond(px: number, pz: number)
+	local i, j = Landschap.TegelVan(px, pz)
+	maakTegel(i, j)
+	while tegels[i .. "," .. j] ~= "klaar" do
+		task.wait(0.1)
+	end
+	task.spawn(function()
+		for _, d in { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 }, { 1, 1 }, { -1, 1 }, { 1, -1 }, { -1, -1 } } do
+			maakTegel(i + d[1], j + d[2])
+		end
+	end)
 end
 
 -- Sfeer: zonnige blauwe lucht met witte wolkjes
@@ -124,14 +182,40 @@ end
 local function claimParcel(player: Player, s: State, px: number, pz: number)
 	local name = Config.ParcelName(px, pz)
 	local ps = Config.ParcelSize
+	local cs = Config.CellSize
+	-- Het stuk land zelf is onzichtbaar; alleen de grasvakjes worden lichtgroen.
+	-- Zo blijven water en strand gewoon zichtbaar.
 	local part = Instance.new("Part")
 	part.Name = name
 	part.Anchored = true
+	part.CanCollide = false
+	part.CanQuery = false
+	part.Transparency = 1
 	part.Size = Vector3.new(ps, 0.4, ps)
 	part.Position = Vector3.new((px + 0.5) * ps, 0.1, (pz + 0.5) * ps)
-	part.Color = Color3.fromRGB(175, 225, 120)
-	part.Material = Enum.Material.Grass
 	part:SetAttribute("OwnerId", player.UserId)
+	local n = Config.ParcelCells
+	for z = 0, n - 1 do
+		-- Per rij: aaneengesloten stukjes gras samen in een Part
+		local start = nil
+		for x = 0, n do
+			local gras = x < n and Landschap.Soort(px * n + x, pz * n + z) == "land"
+			if gras and not start then
+				start = x
+			elseif not gras and start then
+				local strook = Instance.new("Part")
+				strook.Name = "Gras"
+				strook.Anchored = true
+				strook.Size = Vector3.new((x - start) * cs, 0.4, cs)
+				strook.Position = Vector3.new((px * n + (start + x) / 2) * cs, 0.1, (pz * n + z + 0.5) * cs)
+				strook.Color = Color3.fromRGB(175, 225, 120)
+				strook.Material = Enum.Material.Grass
+				strook.TopSurface = Enum.SurfaceType.Smooth
+				strook.Parent = part
+				start = nil
+			end
+		end
+	end
 	part.Parent = parcelsFolder
 	owners[name] = player
 	s.parcels[key(px, pz)] = part
@@ -168,7 +252,7 @@ local function footprintOk(s: State, def, gx: number, gz: number): (boolean, str
 			end
 		end
 	end
-	return true
+	return Landschap.Past(def, gx, gz)
 end
 
 -- Gebouwen bouwen --------------------------------------------------------------
@@ -215,6 +299,8 @@ end
 local DIRS = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } }
 local ASFALT = rgb(70, 70, 78)
 local STOEP = rgb(200, 200, 195)
+local BRUG = rgb(215, 205, 190)
+local LEUNING = rgb(230, 90, 60)
 
 -- Een weg ziet er anders uit afhankelijk van de wegen ernaast:
 -- witte streepjes naar elke aansluitende weg, een stoep aan de andere kanten.
@@ -225,7 +311,14 @@ local function drawRoad(s: State, rec)
 	local c = Vector3.new((rec.gx + 0.5) * cs, 0, (rec.gz + 0.5) * cs)
 	local prev = s.cur
 	s.cur = model
+	local brug = Landschap.Soort(rec.gx, rec.gz) == "water"
 	add(s, "Asfalt", Vector3.new(cs, 0.4, cs), c + Vector3.new(0, 0.4, 0), ASFALT, Enum.Material.Asphalt)
+	if brug then
+		-- Brug: dik dek met een pijler tot in de rivierbodem
+		add(s, "Brugdek", Vector3.new(cs, 1, cs), c + Vector3.new(0, -0.3, 0), BRUG, Enum.Material.Concrete)
+		local pijler = add(s, "Pijler", Vector3.new(11, 2.2, 2.2), c + Vector3.new(0, -6.3, 0), BRUG, Enum.Material.Concrete, Enum.PartType.Cylinder)
+		pijler.Orientation = Vector3.new(0, 0, 90)
+	end
 	local links = 0
 	for _, dir in DIRS do
 		local dx, dz = dir[1], dir[2]
@@ -233,6 +326,16 @@ local function drawRoad(s: State, rec)
 			links += 1
 			local size = dx ~= 0 and Vector3.new(2.2, 0.1, 0.4) or Vector3.new(0.4, 0.1, 2.2)
 			add(s, "Streep", size, c + Vector3.new(dx * 2.4, 0.65, dz * 2.4), rgb(250, 250, 250))
+		elseif brug then
+			-- Leuning aan de kant van het water
+			local side = c + Vector3.new(dx * (cs / 2 - 0.3), 0, dz * (cs / 2 - 0.3))
+			local along = dx ~= 0 and Vector3.new(0.4, 0.3, cs) or Vector3.new(cs, 0.3, 0.4)
+			add(s, "Rand", dx ~= 0 and Vector3.new(0.6, 0.4, cs) or Vector3.new(cs, 0.4, 0.6), side + Vector3.new(0, 0.8, 0), BRUG, Enum.Material.Concrete)
+			add(s, "Leuning", along, side + Vector3.new(0, 2.2, 0), LEUNING, Enum.Material.Metal)
+			for _, t in { -1, 1 } do
+				local post = dx ~= 0 and Vector3.new(0, 0, t * (cs / 2 - 0.3)) or Vector3.new(t * (cs / 2 - 0.3), 0, 0)
+				add(s, "Paaltje", Vector3.new(0.3, 1.4, 0.3), side + post + Vector3.new(0, 1.5, 0), LEUNING, Enum.Material.Metal)
+			end
 		else
 			local size = dx ~= 0 and Vector3.new(1.2, 0.3, cs) or Vector3.new(cs, 0.3, 1.2)
 			add(s, "Stoep", size, c + Vector3.new(dx * (cs / 2 - 0.6), 0.75, dz * (cs / 2 - 0.6)), STOEP, Enum.Material.Concrete)
@@ -619,6 +722,8 @@ local function setup(player: Player)
 		s.home = part.Position
 		break
 	end
+	-- Eerst het landschap rond je stad maken, anders val je erdoorheen
+	landschapRond(Config.SnapParcel(s.home.X), Config.SnapParcel(s.home.Z))
 
 	if ok and typeof(data) == "table" then
 		local refund = 0
@@ -684,10 +789,11 @@ placeFn.OnServerInvoke = function(player, id, worldPos, facing)
 	if Config.GetTier(s.pop) < def.tier then
 		return false, "Nog niet ontgrendeld"
 	end
-	if s.coins < def.cost then
+	local gx, gz = Config.SnapCell(def, worldPos.X, worldPos.Z)
+	local cost = Landschap.Kosten(def, gx, gz)
+	if s.coins < cost then
 		return false, "Te weinig munten"
 	end
-	local gx, gz = Config.SnapCell(def, worldPos.X, worldPos.Z)
 	local fits, why = footprintOk(s, def, gx, gz)
 	if not fits then
 		return false, why
@@ -697,7 +803,7 @@ placeFn.OnServerInvoke = function(player, id, worldPos, facing)
 	end) then
 		return false, "Bouw eerst een weg ernaast"
 	end
-	s.coins -= def.cost
+	s.coins -= cost
 	local rec = addBuilding(s, def, gx, gz, nil, isFacing(facing) and facing or nil)
 	push(player, s)
 	if def.isRoad then
@@ -733,7 +839,7 @@ demolishFn.OnServerInvoke = function(player, worldPos)
 		end
 	end
 	s.pop -= def.pop
-	local refund = math.floor(def.cost * 0.5)
+	local refund = math.floor(Landschap.Kosten(def, rec.gx, rec.gz) * 0.5)
 	s.coins += refund
 	rec.model:Destroy()
 	table.remove(s.list, table.find(s.list, rec))
@@ -755,7 +861,7 @@ roadsFn.OnServerInvoke = function(player, cells)
 		return false, "Rustig aan"
 	end
 	local def = Config.ById.Road
-	local placed, why = 0, nil
+	local placed, why, spent, bridges = 0, nil, 0, 0
 	local placedCells = {}
 	for i, cell in ipairs(cells) do
 		if i > 200 then
@@ -763,13 +869,18 @@ roadsFn.OnServerInvoke = function(player, cells)
 		end
 		if type(cell) == "table" and isInt(cell[1]) and isInt(cell[2]) then
 			local gx, gz = cell[1], cell[2]
-			if s.coins < def.cost then
+			local cost = Landschap.Kosten(def, gx, gz)
+			if s.coins < cost then
 				why = "Te weinig munten"
 				break
 			end
 			local fits, reason = footprintOk(s, def, gx, gz)
 			if fits then
-				s.coins -= def.cost
+				s.coins -= cost
+				spent += cost
+				if cost ~= def.cost then
+					bridges += 1
+				end
 				addBuilding(s, def, gx, gz, true)
 				table.insert(placedCells, { gx, gz })
 				placed += 1
@@ -791,7 +902,10 @@ roadsFn.OnServerInvoke = function(player, cells)
 	if placed == 0 then
 		return false, why or "Hier kan geen weg"
 	end
-	return true, placed .. " stukken weg aangelegd (-" .. placed * def.cost .. ")"
+	if bridges > 0 then
+		return true, placed .. " stukken weg aangelegd, waarvan " .. bridges .. " brug (-" .. spent .. ")"
+	end
+	return true, placed .. " stukken weg aangelegd (-" .. spent .. ")"
 end
 
 buyFn.OnServerInvoke = function(player, px, pz)
@@ -814,6 +928,9 @@ buyFn.OnServerInvoke = function(player, px, pz)
 		)
 	then
 		return false, "Koop land naast je eigen stad"
+	end
+	if not Landschap.LandOk(px, pz) then
+		return false, "Daar liggen heuvels, daar kun je niet bouwen"
 	end
 	local cost = Config.ParcelCost(s.parcelCount)
 	if s.coins < cost then
