@@ -87,6 +87,12 @@ function Autos.Stoel(model: string): Vector3
 	return Vector3.new(-0.45, m.vrij + m.romp * 0.3, m.cabZ - m.cabL / 2 + 0.9)
 end
 
+-- Hoogte van de binnenkant van het dak (boven het wegdek): het hoofd van de bestuurder moet hieronder
+function Autos.DakY(model: string): number
+	local m = MODELLEN[model]
+	return m.vrij + m.romp + m.cabH
+end
+
 local ZWART = rgb(28, 28, 30)
 local RUBBER = rgb(32, 32, 36)
 local GLAS = rgb(70, 110, 150)
@@ -233,8 +239,8 @@ function Autos.Onderdelen(model: string, lak: Color3)
 		for _, sx in { -1, 1 } do
 			blok("Spoilerpoot", Vector3.new(0.15, 0.5, 0.25), at(sx * (W / 2 - 0.5), boven + 0.3, az - 0.35), ZWART)
 			blok("Streep", Vector3.new(0.35, 0.03, L - 0.2), at(sx * 0.3, boven + 0.015, 0), rgb(250, 250, 250))
-			blok("Luchtgat", Vector3.new(W + 0.04, 0.25, 0.5), at(0, vrij + romp * 0.5, -L * 0.2 + sx * 0.0), ZWART)
 		end
+		blok("Luchtgat", Vector3.new(W + 0.04, 0.25, 0.5), at(0, vrij + romp * 0.5, -L * 0.2), ZWART)
 		blok("Luchthapper", Vector3.new(0.9, 0.3, 0.9), at(0, boven + 0.15, -L / 2 + 1.2), ZWART)
 	end
 	if m.taxi then
