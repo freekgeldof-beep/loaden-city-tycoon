@@ -575,22 +575,27 @@ local autosFolder = Instance.new("Folder")
 autosFolder.Name = "Autos"
 autosFolder.Parent = workspace
 
-local function maakAuto(s: State, cf: CFrame, kleur: Color3, bus: boolean, soort: string): Model
+-- merk = "hatchback", "sedan", "suv", "sport" of "busje" (zie Autos.luau)
+local function maakAuto(s: State, cf: CFrame, kleur: Color3, merk: string, soort: string): Model
 	local model = Instance.new("Model")
-	model.Name = bus and "Busje" or "Auto"
+	model.Name = Autos.Naam(merk)
 	model:SetAttribute("Rijdbaar", true)
 	model:SetAttribute("Soort", soort) -- "geparkeerd" of "geleend"
-	model:SetAttribute("RompY", Autos.RompY(bus))
-	model:SetAttribute("Lengte", Autos.Lengte(bus))
+	model:SetAttribute("RompY", Autos.RompY(merk))
+	model:SetAttribute("Lengte", Autos.Lengte(merk))
 	local root: BasePart
-	for i, o in Autos.Onderdelen(bus, kleur) do
-		local p = Instance.new("Part")
-		p.Name = o[1]
-		p.Size = o[2]
-		p.CFrame = cf * CFrame.new(o[3])
-		p.Color = o[4]
-		p.Material = o[5]
-		p.Transparency = o[6]
+	for i, o in Autos.Onderdelen(merk, kleur) do
+		local p = Instance.new(o[1]) :: BasePart
+		p.Name = o[2]
+		p.Size = o[3]
+		p.CFrame = cf * o[4]
+		p.Color = o[5]
+		p.Material = o[6]
+		p.Transparency = o[7]
+		if o[8] then
+			(p :: Part).Shape = o[8]
+		end
+		p.CastShadow = i <= 2
 		p.CanCollide = false
 		p.CanTouch = false
 		p.Anchored = i == 1
@@ -608,7 +613,7 @@ local function maakAuto(s: State, cf: CFrame, kleur: Color3, bus: boolean, soort
 	local seat = Instance.new("Seat")
 	seat.Name = "Bestuurder"
 	seat.Size = Vector3.new(1.4, 0.3, 1.4)
-	seat.CFrame = cf * CFrame.new(0, 1.15, 0.5)
+	seat.CFrame = cf * CFrame.new(Autos.Stoel(merk))
 	seat.Transparency = 1
 	seat.CanCollide = false
 	seat.CanTouch = false -- alleen instappen via de knop, niet per ongeluk
@@ -620,7 +625,7 @@ local function maakAuto(s: State, cf: CFrame, kleur: Color3, bus: boolean, soort
 
 	local prompt = Instance.new("ProximityPrompt")
 	prompt.ActionText = "Instappen"
-	prompt.ObjectText = bus and "Busje" or "Auto"
+	prompt.ObjectText = Autos.Naam(merk)
 	prompt.KeyboardKeyCode = Enum.KeyCode.E
 	prompt.HoldDuration = 0.2
 	prompt.MaxActivationDistance = 9
@@ -1246,8 +1251,8 @@ task.spawn(function()
 			if wegen > 0 and geparkeerd < math.min(4, 1 + wegen // 15) then
 				local cf = parkeerPlek(s)
 				if cf then
-					local bus = math.random() < 0.15
-					maakAuto(s, cf, bus and Autos.BUSKLEUR or Autos.KLEUREN[math.random(#Autos.KLEUREN)], bus, "geparkeerd")
+					local merk, kleur = Autos.Kies()
+					maakAuto(s, cf, Autos.Kleur(kleur), merk, "geparkeerd")
 				end
 			end
 		end
@@ -1260,12 +1265,12 @@ local vraagFn = Instance.new("RemoteFunction")
 vraagFn.Name = "VraagAuto"
 vraagFn.Parent = remotes
 
-vraagFn.OnServerInvoke = function(player, cf, bus, kleur)
+vraagFn.OnServerInvoke = function(player, cf, merk, kleur)
 	local s = states[player]
 	local char = player.Character
 	local hrp = char and char:FindFirstChild("HumanoidRootPart") :: BasePart?
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	if not s or typeof(cf) ~= "CFrame" or type(bus) ~= "boolean" or not isInt(kleur) or not hrp or not hum then
+	if not s or typeof(cf) ~= "CFrame" or not Autos.Bestaat(merk) or not isInt(kleur) or not hrp or not hum then
 		return false
 	end
 	if throttled(s) or hum.SeatPart or (hrp.Position - cf.Position).Magnitude > 20 then
@@ -1289,8 +1294,7 @@ vraagFn.OnServerInvoke = function(player, cf, bus, kleur)
 	end
 	local look = cf.LookVector
 	local pos = Vector3.new(cf.Position.X, 0.6, cf.Position.Z)
-	local kleurC = bus and Autos.BUSKLEUR or Autos.KLEUREN[math.clamp(kleur, 1, #Autos.KLEUREN)]
-	local model = maakAuto(s, CFrame.lookAt(pos, pos + Vector3.new(look.X, 0, look.Z)), kleurC, bus, "geleend")
+	local model = maakAuto(s, CFrame.lookAt(pos, pos + Vector3.new(look.X, 0, look.Z)), Autos.Kleur(kleur), merk, "geleend")
 	local seat = model:FindFirstChild("Bestuurder") :: Seat
 	seat:Sit(hum)
 	return true

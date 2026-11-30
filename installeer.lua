@@ -2770,56 +2770,175 @@ return Landschap
 ]==])
 
 put("ModuleScript", "Autos", shared, [==[
--- Autos: hoe een auto of busje eruitziet.
+-- Autos: hoe de auto's eruitzien.
 -- Het verkeer (op je eigen scherm) en de auto's waar je in kunt stappen (op de server)
 -- gebruiken allebei deze bouwtekening, zodat ze er hetzelfde uitzien.
+--
+-- Vijf modellen: hatchback, sedan, SUV, sportauto en busje. Elk heeft ronde wielen met velgen,
+-- ramen, een dak, koplampen, achterlichten, bumpers, een grille, kentekens en spiegels.
+-- Ongeveer 25 tot 30 blokjes per auto.
 
 local Autos = {}
 
 Autos.SCHAAL = 0.55 -- zo groot is een speler (1 = standaard Roblox). Past bij de deuren van de gebouwen.
 
-Autos.KLEUREN = {
-	Color3.fromRGB(220, 60, 50),
-	Color3.fromRGB(60, 120, 220),
-	Color3.fromRGB(255, 200, 40),
-	Color3.fromRGB(80, 180, 90),
-	Color3.fromRGB(245, 245, 245),
-	Color3.fromRGB(40, 40, 50),
-	Color3.fromRGB(255, 140, 40),
-	Color3.fromRGB(170, 90, 200),
-}
-Autos.BUSKLEUR = Color3.fromRGB(255, 205, 40)
-
--- Hoe lang is een auto of busje (voor botsen en parkeren)
-function Autos.Lengte(bus: boolean): number
-	return bus and 7.6 or 5.4
+local function rgb(r: number, g: number, b: number): Color3
+	return Color3.fromRGB(r, g, b)
 end
+
+-- Kleuren per model (lak). Busjes en sportauto's hebben hun eigen kleurtjes.
+Autos.KLEUREN = {
+	rgb(200, 40, 45), -- rood
+	rgb(35, 90, 190), -- blauw
+	rgb(245, 245, 245), -- wit
+	rgb(30, 30, 35), -- zwart
+	rgb(160, 165, 172), -- zilver
+	rgb(40, 120, 70), -- groen
+	rgb(250, 190, 30), -- geel
+	rgb(110, 30, 60), -- wijnrood
+	rgb(90, 170, 220), -- lichtblauw
+	rgb(235, 110, 30), -- oranje
+}
+
+-- Afmetingen per model. L = lengte, W = breedte, vrij = ruimte onder de auto, romp = hoogte van de onderkant,
+-- wiel = doorsnede van de wielen, as = afstand van wiel tot voor/achterkant, cabH/cabL/cabZ = de cabine
+-- (hoogte, lengte, plek), ruitV/ruitA = schuine voor- en achterruit.
+local MODELLEN = {
+	hatchback = { naam = "Hatchback", L = 4.8, W = 2.6, vrij = 0.55, romp = 1.1, wiel = 1.3, as = 0.95, cabH = 1.15, cabL = 2.1, cabZ = 0.75, ruitV = 0.9, ruitA = 0.35 },
+	sedan = { naam = "Sedan", L = 5.6, W = 2.7, vrij = 0.5, romp = 1.0, wiel = 1.3, as = 1.1, cabH = 1.05, cabL = 2.0, cabZ = 0.3, ruitV = 1.0, ruitA = 0.8 },
+	suv = { naam = "SUV", L = 5.6, W = 2.9, vrij = 0.8, romp = 1.35, wiel = 1.7, as = 1.15, cabH = 1.3, cabL = 3.0, cabZ = 0.55, ruitV = 0.8, ruitA = 0.3, rails = true },
+	sport = { naam = "Sportauto", L = 5.4, W = 2.8, vrij = 0.35, romp = 0.8, wiel = 1.2, as = 1.0, cabH = 0.85, cabL = 1.5, cabZ = 0.6, ruitV = 1.4, ruitA = 1.1, spoiler = true },
+	busje = { naam = "Busje", L = 6.4, W = 2.9, vrij = 0.6, romp = 1.2, wiel = 1.4, as = 1.15, cabH = 1.5, cabL = 4.6, cabZ = 0.9, ruitV = 0.9, ruitA = 0, busje = true },
+}
+
+-- Welke modellen rijden er rond, en hoe vaak (sedans en hatchbacks het meest)
+Autos.Modellen = { "hatchback", "hatchback", "sedan", "sedan", "sedan", "suv", "suv", "sport", "busje" }
+
+function Autos.Bestaat(model: any): boolean
+	return type(model) == "string" and MODELLEN[model] ~= nil
+end
+
+function Autos.Naam(model: string): string
+	return MODELLEN[model].naam
+end
+
+-- Een willekeurig model met een kleur die erbij past. Geeft (model, kleurnummer).
+function Autos.Kies(): (string, number)
+	local model = Autos.Modellen[math.random(#Autos.Modellen)]
+	local nr = math.random(#Autos.KLEUREN)
+	if model == "sport" then
+		nr = ({ 1, 4, 7, 10, 2 })[math.random(5)] -- sportauto's: rood, zwart, geel, oranje of blauw
+	elseif model == "busje" then
+		nr = ({ 3, 3, 7, 9, 5 })[math.random(5)] -- busjes: wit, geel, lichtblauw of zilver
+	end
+	return model, nr
+end
+
+function Autos.Kleur(nr: number): Color3
+	return Autos.KLEUREN[math.clamp(math.floor(nr), 1, #Autos.KLEUREN)]
+end
+
+-- Hoe lang is de auto (voor botsen)
+function Autos.Lengte(model: string): number
+	return MODELLEN[model].L
+end
+
+-- Hoogte van het midden van de romp (het hoofdblok) boven het wegdek
+function Autos.RompY(model: string): number
+	local m = MODELLEN[model]
+	return m.vrij + m.romp / 2
+end
+
+-- Waar zit de bestuurder (ten opzichte van het midden van de auto op het wegdek)
+function Autos.Stoel(model: string): Vector3
+	local m = MODELLEN[model]
+	return Vector3.new(-0.45, m.vrij + m.romp * 0.3, m.cabZ - m.cabL / 2 + 0.9)
+end
+
+local ZWART = rgb(28, 28, 30)
+local RUBBER = rgb(35, 35, 38)
+local VELG = rgb(200, 202, 208)
+local GLAS = rgb(55, 75, 95)
+local CHROOM = rgb(215, 215, 220)
+local M = Enum.Material
 
 -- De blokjes van een auto, ten opzichte van het midden van de auto op het wegdek (y = 0).
 -- De voorkant is -Z. Het eerste blok ("Romp") is het hoofdblok.
--- Elk blok: { naam, grootte, plek, kleur, materiaal, doorzichtig }
-function Autos.Onderdelen(bus: boolean, kleur: Color3)
-	local L = Autos.Lengte(bus)
-	local W = 2.8
-	local H = bus and 3 or 1.3
-	local glas = Color3.fromRGB(170, 215, 255)
-	local lijst = {
-		{ "Romp", Vector3.new(W, H, L), Vector3.new(0, 0.7 + H / 2, 0), kleur, Enum.Material.SmoothPlastic, 0 },
-		{ "Wielen", Vector3.new(W + 0.2, 1, L - 1.8), Vector3.new(0, 0.5, 0), Color3.fromRGB(30, 30, 30), Enum.Material.SmoothPlastic, 0 },
-		{ "Lampen", Vector3.new(W - 0.6, 0.3, 0.1), Vector3.new(0, 0.7 + H * 0.5, -L / 2 - 0.05), Color3.fromRGB(255, 245, 200), Enum.Material.Neon, 0 },
-		{ "Achterlicht", Vector3.new(W - 0.6, 0.25, 0.1), Vector3.new(0, 0.7 + H * 0.5, L / 2 + 0.05), Color3.fromRGB(220, 40, 40), Enum.Material.Neon, 0 },
-	}
-	if bus then
-		table.insert(lijst, { "Ramen", Vector3.new(W + 0.05, 0.9, L - 1.2), Vector3.new(0, 0.7 + H - 0.8, 0.2), glas, Enum.Material.Glass, 0.2 })
+-- Elk blok: { klasse, naam, grootte, CFrame, kleur, materiaal, doorzichtig, vorm }
+function Autos.Onderdelen(model: string, lak: Color3)
+	local m = MODELLEN[model]
+	local L, W, vrij, romp, wiel = m.L, m.W, m.vrij, m.romp, m.wiel
+	local boven = vrij + romp -- bovenkant van de romp
+	local lijst = {}
+	local function blok(naam, size, cf, kleur, materiaal, doorzichtig, vorm, klasse)
+		table.insert(lijst, { klasse or "Part", naam, size, cf, kleur, materiaal or M.SmoothPlastic, doorzichtig or 0, vorm })
+	end
+	local function at(x, y, z)
+		return CFrame.new(x, y, z)
+	end
+
+	-- Romp (hoofdblok), met een donkere rand onderlangs
+	blok("Romp", Vector3.new(W, romp, L), at(0, vrij + romp / 2, 0), lak)
+	blok("Dorpel", Vector3.new(W + 0.06, 0.25, L - 1.6), at(0, vrij + 0.12, 0), ZWART)
+
+	-- Vier ronde wielen met een glimmende velg
+	for _, sx in { -1, 1 } do
+		for _, sz in { -1, 1 } do
+			local x, z = sx * (W / 2 - 0.25), sz * (L / 2 - m.as)
+			blok("Band", Vector3.new(0.6, wiel, wiel), at(x, wiel / 2, z), RUBBER, M.SmoothPlastic, 0, Enum.PartType.Cylinder)
+			blok("Velg", Vector3.new(0.64, wiel * 0.58, wiel * 0.58), at(x, wiel / 2, z), VELG, M.Metal, 0, Enum.PartType.Cylinder)
+		end
+	end
+
+	-- Cabine met ramen rondom en een dak in de lakkleur
+	local cabH, cabL, cabZ = m.cabH, m.cabL, m.cabZ
+	local cabY = boven + cabH / 2
+	if m.busje then
+		-- Busje: hoge opbouw van de voorruit tot de achterkant
+		local voor = cabZ - cabL / 2
+		local opL = L / 2 - voor
+		blok("Opbouw", Vector3.new(W, cabH, opL), at(0, cabY, voor + opL / 2), lak)
+		blok("Zijramen", Vector3.new(W + 0.04, cabH * 0.5, opL - 1.4), at(0, cabY + cabH * 0.1, voor + opL / 2 - 0.3), GLAS, M.Glass, 0.15)
+		blok("Achterruit", Vector3.new(W - 0.6, cabH * 0.45, 0.06), at(0, cabY + cabH * 0.1, L / 2 + 0.02), GLAS, M.Glass, 0.15)
+		blok("Dak", Vector3.new(W - 0.1, 0.15, opL - 0.2), at(0, boven + cabH + 0.07, voor + opL / 2), CHROOM)
+		blok("Voorruit", Vector3.new(W - 0.1, cabH, m.ruitV), CFrame.new(0, cabY, voor - m.ruitV / 2), GLAS, M.Glass, 0.15, nil, "WedgePart")
 	else
-		table.insert(lijst, { "Cabine", Vector3.new(W - 0.3, 1.1, L * 0.5), Vector3.new(0, 0.7 + H + 0.55, 0.3), glas, Enum.Material.Glass, 0.45 })
+		blok("Cabine", Vector3.new(W - 0.3, cabH, cabL), at(0, cabY, cabZ), GLAS, M.Glass, 0.15)
+		blok("Dak", Vector3.new(W - 0.2, 0.16, cabL + 0.1), at(0, boven + cabH + 0.08, cabZ), lak)
+		blok("Stijl", Vector3.new(W - 0.24, cabH, 0.22), at(0, cabY, cabZ), lak) -- tussen voor- en achterdeur
+		blok("Voorruit", Vector3.new(W - 0.3, cabH, m.ruitV), at(0, cabY, cabZ - cabL / 2 - m.ruitV / 2), GLAS, M.Glass, 0.15, nil, "WedgePart")
+		if m.ruitA > 0 then
+			blok("Achterruit", Vector3.new(W - 0.3, cabH, m.ruitA), at(0, cabY, cabZ + cabL / 2 + m.ruitA / 2) * CFrame.Angles(0, math.pi, 0), GLAS, M.Glass, 0.15, nil, "WedgePart")
+		end
+	end
+
+	-- Voorkant: grille, koplampen, bumper en kenteken
+	local vz, az = -L / 2, L / 2
+	blok("Grille", Vector3.new(W * 0.45, romp * 0.35, 0.08), at(0, vrij + romp * 0.55, vz - 0.03), ZWART)
+	for _, sx in { -1, 1 } do
+		blok("Koplamp", Vector3.new(0.6, 0.28, 0.08), at(sx * (W / 2 - 0.45), vrij + romp * 0.7, vz - 0.03), rgb(255, 248, 215), M.Neon)
+		blok("Achterlicht", Vector3.new(0.55, 0.3, 0.08), at(sx * (W / 2 - 0.4), vrij + romp * 0.7, az + 0.03), rgb(210, 25, 30), M.Neon)
+		-- Spiegel naast de voorruit
+		local sz = m.busje and (cabZ - cabL / 2 + 0.2) or (cabZ - cabL / 2 - m.ruitV * 0.2)
+		blok("Spiegel", Vector3.new(0.4, 0.28, 0.2), at(sx * (W / 2 + 0.18), boven + 0.25, sz), lak)
+	end
+	blok("Bumper", Vector3.new(W + 0.1, 0.35, 0.3), at(0, vrij + 0.15, vz - 0.1), ZWART)
+	blok("Bumper", Vector3.new(W + 0.1, 0.35, 0.3), at(0, vrij + 0.15, az + 0.1), ZWART)
+	blok("Kenteken", Vector3.new(0.9, 0.28, 0.05), at(0, vrij + 0.2, vz - 0.27), rgb(250, 210, 40))
+	blok("Kenteken", Vector3.new(0.9, 0.28, 0.05), at(0, vrij + 0.2, az + 0.27), rgb(250, 210, 40))
+
+	-- Extra's per model
+	if m.rails then
+		for _, sx in { -1, 1 } do
+			blok("Dakdrager", Vector3.new(0.15, 0.15, cabL), at(sx * (W / 2 - 0.35), boven + cabH + 0.23, cabZ), ZWART)
+		end
+	end
+	if m.spoiler then
+		blok("Spoiler", Vector3.new(W - 0.2, 0.12, 0.6), at(0, boven + 0.55, az - 0.35), ZWART)
+		blok("Spoilerpoot", Vector3.new(W * 0.5, 0.45, 0.15), at(0, boven + 0.25, az - 0.35), ZWART)
+		blok("Streep", Vector3.new(0.5, 0.03, L * 0.45), at(0, boven + 0.01, vz + L * 0.22), rgb(250, 250, 250))
 	end
 	return lijst
-end
-
--- Hoogte van het midden van de romp boven het wegdek
-function Autos.RompY(bus: boolean): number
-	return 0.7 + (bus and 3 or 1.3) / 2
 end
 
 return Autos
@@ -3403,22 +3522,27 @@ local autosFolder = Instance.new("Folder")
 autosFolder.Name = "Autos"
 autosFolder.Parent = workspace
 
-local function maakAuto(s: State, cf: CFrame, kleur: Color3, bus: boolean, soort: string): Model
+-- merk = "hatchback", "sedan", "suv", "sport" of "busje" (zie Autos.luau)
+local function maakAuto(s: State, cf: CFrame, kleur: Color3, merk: string, soort: string): Model
 	local model = Instance.new("Model")
-	model.Name = bus and "Busje" or "Auto"
+	model.Name = Autos.Naam(merk)
 	model:SetAttribute("Rijdbaar", true)
 	model:SetAttribute("Soort", soort) -- "geparkeerd" of "geleend"
-	model:SetAttribute("RompY", Autos.RompY(bus))
-	model:SetAttribute("Lengte", Autos.Lengte(bus))
+	model:SetAttribute("RompY", Autos.RompY(merk))
+	model:SetAttribute("Lengte", Autos.Lengte(merk))
 	local root: BasePart
-	for i, o in Autos.Onderdelen(bus, kleur) do
-		local p = Instance.new("Part")
-		p.Name = o[1]
-		p.Size = o[2]
-		p.CFrame = cf * CFrame.new(o[3])
-		p.Color = o[4]
-		p.Material = o[5]
-		p.Transparency = o[6]
+	for i, o in Autos.Onderdelen(merk, kleur) do
+		local p = Instance.new(o[1]) :: BasePart
+		p.Name = o[2]
+		p.Size = o[3]
+		p.CFrame = cf * o[4]
+		p.Color = o[5]
+		p.Material = o[6]
+		p.Transparency = o[7]
+		if o[8] then
+			(p :: Part).Shape = o[8]
+		end
+		p.CastShadow = i <= 2
 		p.CanCollide = false
 		p.CanTouch = false
 		p.Anchored = i == 1
@@ -3436,7 +3560,7 @@ local function maakAuto(s: State, cf: CFrame, kleur: Color3, bus: boolean, soort
 	local seat = Instance.new("Seat")
 	seat.Name = "Bestuurder"
 	seat.Size = Vector3.new(1.4, 0.3, 1.4)
-	seat.CFrame = cf * CFrame.new(0, 1.15, 0.5)
+	seat.CFrame = cf * CFrame.new(Autos.Stoel(merk))
 	seat.Transparency = 1
 	seat.CanCollide = false
 	seat.CanTouch = false -- alleen instappen via de knop, niet per ongeluk
@@ -3448,7 +3572,7 @@ local function maakAuto(s: State, cf: CFrame, kleur: Color3, bus: boolean, soort
 
 	local prompt = Instance.new("ProximityPrompt")
 	prompt.ActionText = "Instappen"
-	prompt.ObjectText = bus and "Busje" or "Auto"
+	prompt.ObjectText = Autos.Naam(merk)
 	prompt.KeyboardKeyCode = Enum.KeyCode.E
 	prompt.HoldDuration = 0.2
 	prompt.MaxActivationDistance = 9
@@ -4074,8 +4198,8 @@ task.spawn(function()
 			if wegen > 0 and geparkeerd < math.min(4, 1 + wegen // 15) then
 				local cf = parkeerPlek(s)
 				if cf then
-					local bus = math.random() < 0.15
-					maakAuto(s, cf, bus and Autos.BUSKLEUR or Autos.KLEUREN[math.random(#Autos.KLEUREN)], bus, "geparkeerd")
+					local merk, kleur = Autos.Kies()
+					maakAuto(s, cf, Autos.Kleur(kleur), merk, "geparkeerd")
 				end
 			end
 		end
@@ -4088,12 +4212,12 @@ local vraagFn = Instance.new("RemoteFunction")
 vraagFn.Name = "VraagAuto"
 vraagFn.Parent = remotes
 
-vraagFn.OnServerInvoke = function(player, cf, bus, kleur)
+vraagFn.OnServerInvoke = function(player, cf, merk, kleur)
 	local s = states[player]
 	local char = player.Character
 	local hrp = char and char:FindFirstChild("HumanoidRootPart") :: BasePart?
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	if not s or typeof(cf) ~= "CFrame" or type(bus) ~= "boolean" or not isInt(kleur) or not hrp or not hum then
+	if not s or typeof(cf) ~= "CFrame" or not Autos.Bestaat(merk) or not isInt(kleur) or not hrp or not hum then
 		return false
 	end
 	if throttled(s) or hum.SeatPart or (hrp.Position - cf.Position).Magnitude > 20 then
@@ -4117,8 +4241,7 @@ vraagFn.OnServerInvoke = function(player, cf, bus, kleur)
 	end
 	local look = cf.LookVector
 	local pos = Vector3.new(cf.Position.X, 0.6, cf.Position.Z)
-	local kleurC = bus and Autos.BUSKLEUR or Autos.KLEUREN[math.clamp(kleur, 1, #Autos.KLEUREN)]
-	local model = maakAuto(s, CFrame.lookAt(pos, pos + Vector3.new(look.X, 0, look.Z)), kleurC, bus, "geleend")
+	local model = maakAuto(s, CFrame.lookAt(pos, pos + Vector3.new(look.X, 0, look.Z)), Autos.Kleur(kleur), merk, "geleend")
 	local seat = model:FindFirstChild("Bestuurder") :: Seat
 	seat:Sit(hum)
 	return true
@@ -5188,25 +5311,27 @@ local vraag -- (hieronder) vraagt de bestuurder of je mag rijden
 
 -- Een auto (of soms een busje) van een paar blokjes, met dezelfde bouwtekening als de server.
 local function maakAuto()
-	local bus = math.random() < 0.15
-	local kleurNr = math.random(#Autos.KLEUREN)
-	local kleur = bus and Autos.BUSKLEUR or Autos.KLEUREN[kleurNr]
-	local auto = { parts = {}, offsets = {}, base = {}, bus = bus, kleurNr = kleurNr }
-	for _, o in Autos.Onderdelen(bus, kleur) do
-		local p = Instance.new("Part")
-		p.Name = o[1]
+	local model, kleurNr = Autos.Kies()
+	local auto = { parts = {}, offsets = {}, base = {}, model = model, kleurNr = kleurNr }
+	for i, o in Autos.Onderdelen(model, Autos.Kleur(kleurNr)) do
+		local p = Instance.new(o[1]) :: BasePart
+		p.Name = o[2]
 		p.Anchored = true
 		p.CanCollide = false
 		p.CanQuery = false
 		p.CanTouch = false
-		p.Size = o[2]
-		p.Color = o[4]
-		p.Material = o[5]
+		p.CastShadow = i <= 2
+		p.Size = o[3]
+		p.Color = o[5]
+		p.Material = o[6]
+		if o[8] then
+			(p :: Part).Shape = o[8]
+		end
 		p.Transparency = 1 -- eerst onzichtbaar, daarna langzaam tevoorschijn
 		p.Parent = carFolder
 		table.insert(auto.parts, p)
-		table.insert(auto.offsets, CFrame.new(o[3]))
-		table.insert(auto.base, o[6])
+		table.insert(auto.offsets, o[4])
+		table.insert(auto.base, o[7])
 	end
 	-- Knop om de bestuurder iets te vragen (alleen als je dichtbij staat)
 	local prompt = Instance.new("ProximityPrompt")
@@ -5399,7 +5524,7 @@ vraag = function(auto)
 	task.wait(1.2)
 	-- De server zet een echte auto neer op dezelfde plek, en jij stapt in
 	local midden = auto.cf.Position - auto.cf.RightVector * BAAN
-	local ok = remotes:WaitForChild("VraagAuto"):InvokeServer(CFrame.lookAt(midden, midden + auto.cf.LookVector) + auto.cf.RightVector * BAAN, auto.bus, auto.kleurNr)
+	local ok = remotes:WaitForChild("VraagAuto"):InvokeServer(CFrame.lookAt(midden, midden + auto.cf.LookVector) + auto.cf.RightVector * BAAN, auto.model, auto.kleurNr)
 	if ok then
 		-- Deze auto (alleen op jouw scherm) is nu van jou: hij verdwijnt meteen
 		for _, p in auto.parts do

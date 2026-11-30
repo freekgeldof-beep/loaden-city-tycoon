@@ -82,25 +82,27 @@ local vraag -- (hieronder) vraagt de bestuurder of je mag rijden
 
 -- Een auto (of soms een busje) van een paar blokjes, met dezelfde bouwtekening als de server.
 local function maakAuto()
-	local bus = math.random() < 0.15
-	local kleurNr = math.random(#Autos.KLEUREN)
-	local kleur = bus and Autos.BUSKLEUR or Autos.KLEUREN[kleurNr]
-	local auto = { parts = {}, offsets = {}, base = {}, bus = bus, kleurNr = kleurNr }
-	for _, o in Autos.Onderdelen(bus, kleur) do
-		local p = Instance.new("Part")
-		p.Name = o[1]
+	local model, kleurNr = Autos.Kies()
+	local auto = { parts = {}, offsets = {}, base = {}, model = model, kleurNr = kleurNr }
+	for i, o in Autos.Onderdelen(model, Autos.Kleur(kleurNr)) do
+		local p = Instance.new(o[1]) :: BasePart
+		p.Name = o[2]
 		p.Anchored = true
 		p.CanCollide = false
 		p.CanQuery = false
 		p.CanTouch = false
-		p.Size = o[2]
-		p.Color = o[4]
-		p.Material = o[5]
+		p.CastShadow = i <= 2
+		p.Size = o[3]
+		p.Color = o[5]
+		p.Material = o[6]
+		if o[8] then
+			(p :: Part).Shape = o[8]
+		end
 		p.Transparency = 1 -- eerst onzichtbaar, daarna langzaam tevoorschijn
 		p.Parent = carFolder
 		table.insert(auto.parts, p)
-		table.insert(auto.offsets, CFrame.new(o[3]))
-		table.insert(auto.base, o[6])
+		table.insert(auto.offsets, o[4])
+		table.insert(auto.base, o[7])
 	end
 	-- Knop om de bestuurder iets te vragen (alleen als je dichtbij staat)
 	local prompt = Instance.new("ProximityPrompt")
@@ -293,7 +295,7 @@ vraag = function(auto)
 	task.wait(1.2)
 	-- De server zet een echte auto neer op dezelfde plek, en jij stapt in
 	local midden = auto.cf.Position - auto.cf.RightVector * BAAN
-	local ok = remotes:WaitForChild("VraagAuto"):InvokeServer(CFrame.lookAt(midden, midden + auto.cf.LookVector) + auto.cf.RightVector * BAAN, auto.bus, auto.kleurNr)
+	local ok = remotes:WaitForChild("VraagAuto"):InvokeServer(CFrame.lookAt(midden, midden + auto.cf.LookVector) + auto.cf.RightVector * BAAN, auto.model, auto.kleurNr)
 	if ok then
 		-- Deze auto (alleen op jouw scherm) is nu van jou: hij verdwijnt meteen
 		for _, p in auto.parts do
