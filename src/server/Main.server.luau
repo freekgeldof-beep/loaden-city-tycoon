@@ -89,6 +89,8 @@ type State = {
 	pop: number,
 	folder: Folder,
 	loaded: boolean,
+	notice: string?,
+	noticeUntil: number,
 }
 
 local states: { [Player]: State } = {}
@@ -100,7 +102,7 @@ local function key(a: number, b: number): string
 end
 
 local function isInt(n: any): boolean
-	return typeof(n) == "number" and n == math.floor(n) and math.abs(n) < 1000
+	return typeof(n) == "number" and n == math.floor(n) and math.abs(n) < 100000
 end
 
 local function claimParcel(player: Player, s: State, px: number, pz: number)
@@ -132,6 +134,7 @@ local function push(player: Player, s: State)
 		tier = Config.GetTier(s.pop),
 		parcelCount = s.parcelCount,
 		parcelCost = Config.ParcelCost(s.parcelCount),
+		notice = os.clock() < s.noticeUntil and s.notice or nil,
 	})
 end
 
@@ -201,6 +204,7 @@ local function buildModel(s: State, def, gx: number, gz: number)
 		end
 		return
 	elseif id == "Radio" then
+		P("Zendhuisje", w * 0.6, 5, d * 0.6, 0, 2.5, 0, rgb(200, 200, 205))
 		for i = 0, 5 do
 			local t = 3 - i * 0.3
 			P("Mast", t, h / 6, t, 0, h / 12 + i * h / 6, 0, i % 2 == 0 and rgb(220, 60, 60) or rgb(240, 240, 240))
@@ -430,6 +434,38 @@ local function slotParcel(slot: number): (number, number)
 	return (slot % 8) * Config.ParcelSpacing, math.floor(slot / 8) * Config.ParcelSpacing
 end
 
+-- Is dit stuk land (verschoven met dx, dz) nog van niemand?
+local function areaFree(list, dx: number, dz: number): boolean
+	for _, p in list do
+		if owners[Config.ParcelName(p[1] + dx, p[2] + dz)] then
+			return false
+		end
+	end
+	return true
+end
+
+-- Een startplek is vrij als de plek zelf en alles eromheen nog van niemand is.
+local function slotFree(slot: number): boolean
+	if usedSlots[slot] then
+		return false
+	end
+	local sx, sz = slotParcel(slot)
+	for ox = -1, 1 do
+		for oz = -1, 1 do
+			if owners[Config.ParcelName(sx + ox, sz + oz)] then
+				return false
+			end
+		end
+	end
+	return true
+end
+
+-- Korte melding voor de speler, een paar seconden lang meegestuurd met de status.
+local function notice(s: State, text: string)
+	s.notice = text
+	s.noticeUntil = os.clock() + 10
+end
+
 local function setup(player: Player)
 	local folder = Instance.new("Folder")
 	folder.Name = "Stad_" .. player.Name
@@ -449,6 +485,8 @@ local function setup(player: Player)
 		pop = 0,
 		folder = folder,
 		loaded = false,
+		notice = nil,
+		noticeUntil = 0,
 	}
 	states[player] = s
 
@@ -456,20 +494,45 @@ local function setup(player: Player)
 	local ok, data = pcall(function()
 		return store:GetAsync(tostring(player.UserId))
 	end)
+	local saved = {}
 	if ok and typeof(data) == "table" then
 		s.coins = tonumber(data.coins) or s.coins
 		for _, p in data.parcels or {} do
-			local px, pz = p[1], p[2]
-			if isInt(px) and isInt(pz) and not owners[Config.ParcelName(px, pz)] then
-				claimParcel(player, s, px, pz)
+			if type(p) == "table" and isInt(p[1]) and isInt(p[2]) then
+				table.insert(saved, { p[1], p[2] })
 			end
 		end
 	end
 
-	-- Nieuwe speler (of kwijtgeraakt land): eigen startplek zoeken
+	-- Staat er iemand op je oude plek? Dan verhuist je hele stad naar een vrije plek.
+	-- Zo raak je nooit land of gebouwen kwijt.
+	local dx, dz = 0, 0
+	if #saved > 0 and not areaFree(saved, 0, 0) then
+		local ax, az = saved[1][1], saved[1][2]
+		local slot = 0
+		while true do
+			local sx, sz = slotParcel(slot)
+			if slotFree(slot) and areaFree(saved, sx - ax, sz - az) then
+				dx, dz = sx - ax, sz - az
+				break
+			end
+			slot += 1
+		end
+		usedSlots[slot] = true
+		s.slot = slot
+		notice(s, "Je oude plek was bezet. Je stad is verhuisd!")
+	end
+	for _, p in saved do
+		local px, pz = p[1] + dx, p[2] + dz
+		if not ownsParcel(s, px, pz) then
+			claimParcel(player, s, px, pz)
+		end
+	end
+
+	-- Nieuwe speler: eigen startplek zoeken
 	if s.parcelCount == 0 then
 		local slot = 0
-		while usedSlots[slot] or owners[Config.ParcelName(slotParcel(slot))] do
+		while not slotFree(slot) do
 			slot += 1
 		end
 		usedSlots[slot] = true
@@ -483,11 +546,22 @@ local function setup(player: Player)
 	end
 
 	if ok and typeof(data) == "table" then
+		local refund = 0
 		for _, b in data.buildings or {} do
 			local def = type(b) == "table" and Config.ById[b.id]
-			if def and isInt(b.gx) and isInt(b.gz) and footprintOk(s, def, b.gx, b.gz) then
-				addBuilding(s, def, b.gx, b.gz)
+			if def and isInt(b.gx) and isInt(b.gz) then
+				local gx, gz = b.gx + dx * Config.ParcelCells, b.gz + dz * Config.ParcelCells
+				if footprintOk(s, def, gx, gz) then
+					addBuilding(s, def, gx, gz)
+				else
+					-- Past niet meer (bijvoorbeeld omdat een gebouw groter is geworden): geld terug.
+					refund += def.cost
+				end
 			end
+		end
+		if refund > 0 then
+			s.coins += refund
+			notice(s, "Sommige gebouwen pasten niet meer. Je kreeg " .. refund .. " munten terug.")
 		end
 	end
 	s.loaded = ok -- bij een DataStore-fout niet overschrijven

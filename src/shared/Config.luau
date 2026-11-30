@@ -17,8 +17,8 @@ Config.Tiers = {
 	{ name = "Grote stad", pop = 400 },
 	{ name = "Metropool", pop = 1500 },
 	{ name = "Wereldstad", pop = 5000 },
-	{ name = "Megastad", pop = 20000 },
-	{ name = "Utopia", pop = 80000 },
+	{ name = "Megastad", pop = 15000 },
+	{ name = "Utopia", pop = 50000 },
 }
 
 -- tier = vanaf welk stadsniveau het gebouw te koop is.
@@ -27,6 +27,8 @@ Config.Categories = { "Wonen", "Winkels", "Eten", "Publiek", "Vrije tijd", "Indu
 
 -- 40 gebouwtypes x 25 uitvoeringen = 1000 gebouwen.
 -- { key, naam, categorie, cellen, hoogte, kosten, inkomen, inwoners, niveau, kleur, dak }
+-- Het inkomen hieronder bepaalt alleen of een soort iets sneller of trager terugverdient
+-- dan gemiddeld. Het echte inkomen volgt uit de prijs en Config.Payback (zie onder).
 local ARCHETYPES = {
 	{ "House", "Huisje", 1, { 1, 1 }, 6, 50, 1, 4, 1, { 252, 228, 150 }, { 205, 95, 65 } },
 	{ "Bungalow", "Bungalow", 1, { 1, 1 }, 5, 90, 2, 6, 1, { 200, 230, 200 }, { 150, 90, 70 } },
@@ -67,7 +69,7 @@ local ARCHETYPES = {
 	{ "Office", "Kantoor", 7, { 2, 2 }, 45, 6000, 180, 60, 4, { 120, 170, 225 }, { 80, 80, 100 } },
 	{ "Hotel", "Hotel", 7, { 2, 2 }, 36, 7500, 200, 100, 4, { 230, 170, 120 }, { 90, 60, 60 } },
 	{ "Skyscraper", "Wolkenkrabber", 7, { 2, 2 }, 90, 25000, 800, 200, 5, { 245, 205, 80 }, { 80, 80, 100 } },
-	{ "Radio", "Zendmast", 7, { 1, 1 }, 120, 30000, 900, 0, 5, { 235, 235, 235 }, nil },
+	{ "Radio", "Zendmast", 7, { 2, 2 }, 120, 30000, 900, 0, 5, { 235, 235, 235 }, nil },
 }
 
 -- { muurkleur, dakkleur }
@@ -107,6 +109,14 @@ Config.Variants = #ADJECTIVES
 
 local FLAT = { Park = true, Pool = true, Funfair = true }
 
+-- Terugverdientijd in seconden per stadsniveau: 90 s bij Gehucht, ongeveer 16 minuten bij Utopia.
+-- Hogere niveaus verdienen meer per vakje, maar het duurt langer voor ze zich terugbetalen.
+Config.PaybackStart = 90
+Config.PaybackGrowth = 1.4
+function Config.Payback(tier: number): number
+	return Config.PaybackStart * Config.PaybackGrowth ^ (tier - 1)
+end
+
 local function rgb(c)
 	return Color3.fromRGB(c[1], c[2], c[3])
 end
@@ -115,8 +125,12 @@ Config.Buildings = {}
 Config.ById = {}
 for a, row in ARCHETYPES do
 	local key, name, cat, cells, height, cost, income, pop, tier, body, roof = table.unpack(row)
+	-- Iets sneller of trager dan gemiddeld (40 s in de tabel), maar nooit veel.
+	local speed = math.clamp((cost / income) / 40, 0.85, 1.2)
 	for v = 0, Config.Variants - 1 do
 		local pal = PALETTES[(v * 5 + a * 3) % #PALETTES + 1]
+		local vTier = math.min(#Config.Tiers, tier + v // 6)
+		local vCost = math.floor(cost * 1.13 ^ v + 0.5)
 		local def = {
 			id = string.format("A%d_%d", a, v),
 			arch = key,
@@ -125,10 +139,10 @@ for a, row in ARCHETYPES do
 			cat = cat,
 			cells = cells,
 			height = FLAT[key] and height or math.floor(height * (1 + 0.045 * v) + 0.5),
-			cost = math.floor(cost * 1.13 ^ v + 0.5),
-			income = math.max(income == 0 and 0 or 1, math.floor(income * 1.12 ^ v + 0.5)),
+			cost = vCost,
+			income = math.max(1, math.floor(vCost / (Config.Payback(vTier) * speed) + 0.5)),
 			pop = math.floor(pop * 1.1 ^ v + 0.5),
-			tier = math.min(#Config.Tiers, tier + v // 6),
+			tier = vTier,
 			color = v == 0 and rgb(body) or rgb(pal[1]),
 			roof = roof and (v == 0 and rgb(roof) or rgb(pal[2])) or nil,
 		}
@@ -152,7 +166,7 @@ end
 
 -- Prijs van het volgende stuk land, afhankelijk van hoeveel je er al hebt.
 function Config.ParcelCost(owned: number): number
-	return math.floor(150 * 1.18 ^ (owned - 1))
+	return math.floor(150 * 1.12 ^ (owned - 1))
 end
 
 function Config.ParcelName(px: number, pz: number): string

@@ -109,11 +109,22 @@ local function showToast(text: string, good: boolean)
 	end)
 end
 
+-- Telefoon of tablet: kleiner menu, zodat je je stad nog ziet.
+local SMALL = UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
+local PANEL_H = SMALL and 168 or 236
+local BTN_W = SMALL and 120 or 150
+
 -- Onderpaneel: categorieen + lijst met gebouwen
-local bottom = panel(gui, UDim2.new(1, -24, 0, 236), UDim2.new(0, 12, 1, -248))
+local bottom = panel(gui, UDim2.new(1, -24, 0, PANEL_H), UDim2.new(0, 12, 1, -PANEL_H - 12))
+
+-- Knop om het menu in en uit te klappen
+local collapsed = false
+local foldButton = button(gui, UDim2.fromOffset(44, 30), "▼", INK)
+foldButton.AnchorPoint = Vector2.new(1, 1)
+foldButton.TextSize = 16
 
 local tabs = Instance.new("ScrollingFrame")
-tabs.Size = UDim2.new(1, -316, 0, 38)
+tabs.Size = UDim2.new(1, -(2 * BTN_W + 16), 0, 38)
 tabs.Position = UDim2.fromOffset(8, 8)
 tabs.BackgroundTransparency = 1
 tabs.BorderSizePixel = 0
@@ -127,10 +138,10 @@ tabsLayout.FillDirection = Enum.FillDirection.Horizontal
 tabsLayout.Padding = UDim.new(0, 6)
 tabsLayout.Parent = tabs
 
-local landButton = button(bottom, UDim2.fromOffset(150, 38), "", Color3.fromRGB(150, 100, 40))
+local landButton = button(bottom, UDim2.fromOffset(BTN_W, 38), "", Color3.fromRGB(150, 100, 40))
 landButton.AnchorPoint = Vector2.new(1, 0)
-landButton.Position = UDim2.new(1, -168, 0, 8)
-local demoButton = button(bottom, UDim2.fromOffset(150, 38), "Slopen (50% terug)", Color3.fromRGB(190, 70, 60))
+landButton.Position = UDim2.new(1, -BTN_W - 18, 0, 8)
+local demoButton = button(bottom, UDim2.fromOffset(BTN_W, 38), "Slopen (50% terug)", Color3.fromRGB(190, 70, 60))
 demoButton.AnchorPoint = Vector2.new(1, 0)
 demoButton.Position = UDim2.new(1, -8, 0, 8)
 demoButton.TextSize = 13
@@ -146,10 +157,24 @@ grid.CanvasSize = UDim2.new()
 grid.ScrollBarThickness = 8
 grid.Parent = bottom
 local gridLayout = Instance.new("UIGridLayout")
-gridLayout.CellSize = UDim2.fromOffset(150, 74)
+gridLayout.CellSize = SMALL and UDim2.fromOffset(124, 58) or UDim2.fromOffset(150, 74)
 gridLayout.CellPadding = UDim2.fromOffset(8, 8)
 gridLayout.SortOrder = Enum.SortOrder.LayoutOrder
 gridLayout.Parent = grid
+
+local function layoutPanel()
+	local h = collapsed and 54 or PANEL_H
+	bottom.Size = UDim2.new(1, -24, 0, h)
+	bottom.Position = UDim2.new(0, 12, 1, -h - 12)
+	grid.Visible = not collapsed
+	foldButton.Text = collapsed and "▲" or "▼"
+	foldButton.Position = UDim2.new(1, -12, 1, -h - 16)
+end
+foldButton.Activated:Connect(function()
+	collapsed = not collapsed
+	layoutPanel()
+end)
+layoutPanel()
 
 -- Gebouwen per categorie, gesorteerd op niveau en prijs
 local byCat = {}
@@ -279,7 +304,7 @@ local function showCategory(i: number)
 end
 
 for i, name in Config.Categories do
-	local tb = button(tabs, UDim2.fromOffset(110, 36), string.format("%s (%d)", name, #byCat[i]), Color3.fromRGB(70, 130, 220))
+	local tb = button(tabs, UDim2.fromOffset(SMALL and 96 or 110, 36), string.format("%s (%d)", name, #byCat[i]), Color3.fromRGB(70, 130, 220))
 	tb.LayoutOrder = i
 	tb.Activated:Connect(function()
 		showCategory(i)
@@ -288,9 +313,14 @@ for i, name in Config.Categories do
 end
 showCategory(1)
 
+local lastNotice = nil
 remotes.State.OnClientEvent:Connect(function(newState)
 	state = newState
 	refreshUI()
+	if newState.notice and newState.notice ~= lastNotice then
+		showToast(newState.notice, true)
+	end
+	lastNotice = newState.notice
 end)
 
 -- Plaatsen, land kopen en slopen ------------------------------------------------------
@@ -324,11 +354,35 @@ end
 local GREEN = Color3.fromRGB(80, 255, 120)
 local RED = Color3.fromRGB(255, 80, 80)
 
+-- Waar wijst de speler naar? Met de muis is dat mouse.Hit, bij tikken een straal vanuit de camera.
+local lastTouch: Vector2? = nil
+local rayParams = RaycastParams.new()
+rayParams.FilterType = Enum.RaycastFilterType.Exclude
+
+local function worldAt(screenPos: Vector2): Vector3?
+	local cam = workspace.CurrentCamera
+	local ray = cam:ScreenPointToRay(screenPos.X, screenPos.Y)
+	local ignore = { ghost, player.Character }
+	rayParams.FilterDescendantsInstances = ignore
+	local hit = workspace:Raycast(ray.Origin, ray.Direction * 3000, rayParams)
+	return hit and hit.Position or nil
+end
+
+local function pointer(): Vector3?
+	if lastTouch then
+		return worldAt(lastTouch)
+	end
+	return mouse.Hit.Position
+end
+
 RunService.RenderStepped:Connect(function()
 	if not (ghost and state) then
 		return
 	end
-	local p = mouse.Hit.Position
+	local p = pointer()
+	if not p then
+		return
+	end
 	local cs = Config.CellSize
 	if mode == "land" then
 		local px, pz = Config.SnapParcel(p.X), Config.SnapParcel(p.Z)
@@ -346,6 +400,24 @@ RunService.RenderStepped:Connect(function()
 	end
 end)
 
+local function act(p: Vector3)
+	local ok, msg
+	if mode == "land" then
+		ok, msg = remotes.Buy:InvokeServer(Config.SnapParcel(p.X), Config.SnapParcel(p.Z))
+	elseif mode == "build" and selected then
+		ok, msg = remotes.Place:InvokeServer(selected.id, p)
+	elseif mode == "demolish" then
+		ok, msg = remotes.Demolish:InvokeServer(p)
+	end
+	if msg then
+		showToast(msg, ok)
+	end
+end
+
+-- Tikken: alleen een korte tik telt, slepen is de camera draaien.
+local touchStart: Vector2? = nil
+local touchTime = 0
+
 UserInputService.InputBegan:Connect(function(input, processed)
 	if processed or not state then
 		return
@@ -353,17 +425,33 @@ UserInputService.InputBegan:Connect(function(input, processed)
 	if input.KeyCode == Enum.KeyCode.Q or input.KeyCode == Enum.KeyCode.X then
 		clearGhost()
 	elseif input.UserInputType == Enum.UserInputType.MouseButton1 and mode then
-		local p = mouse.Hit.Position
-		local ok, msg
-		if mode == "land" then
-			ok, msg = remotes.Buy:InvokeServer(Config.SnapParcel(p.X), Config.SnapParcel(p.Z))
-		elseif mode == "build" and selected then
-			ok, msg = remotes.Place:InvokeServer(selected.id, p)
-		elseif mode == "demolish" then
-			ok, msg = remotes.Demolish:InvokeServer(p)
-		end
-		if msg then
-			showToast(msg, ok)
-		end
+		lastTouch = nil
+		act(mouse.Hit.Position)
+	elseif input.UserInputType == Enum.UserInputType.Touch then
+		touchStart = Vector2.new(input.Position.X, input.Position.Y)
+		touchTime = os.clock()
+	end
+end)
+
+UserInputService.InputEnded:Connect(function(input, processed)
+	if input.UserInputType ~= Enum.UserInputType.Touch or not touchStart then
+		return
+	end
+	local pos = Vector2.new(input.Position.X, input.Position.Y)
+	local isTap = (pos - touchStart).Magnitude < 12 and os.clock() - touchTime < 0.5
+	touchStart = nil
+	if processed or not isTap or not (state and mode) then
+		return
+	end
+	lastTouch = pos
+	local p = worldAt(pos)
+	if p then
+		act(p)
+	end
+end)
+
+UserInputService.InputChanged:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseMovement then
+		lastTouch = nil
 	end
 end)
