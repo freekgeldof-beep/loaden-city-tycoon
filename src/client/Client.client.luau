@@ -6,6 +6,8 @@ local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 
 local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
+local Gebouwen = require(ReplicatedStorage.Shared:WaitForChild("Gebouwen"))
+Gebouwen.NachtLichten() -- 's nachts gaan de ramen branden
 local remotes = ReplicatedStorage:WaitForChild("CityRemotes")
 local parcels = workspace:WaitForChild("Parcels")
 
@@ -89,11 +91,14 @@ local function button(parent, size, text: string, color: Color3)
 	return b
 end
 
-local top = panel(gui, UDim2.fromOffset(340, 92), UDim2.fromOffset(12, 12))
+local top = panel(gui, UDim2.fromOffset(340, 138), UDim2.fromOffset(12, 12))
 local coinsLabel = label(top, UDim2.new(1, -20, 0, 32), UDim2.fromOffset(12, 6), 26)
 local cityLabel = label(top, UDim2.new(1, -20, 0, 22), UDim2.fromOffset(12, 40), 16)
 local incomeLabel = label(top, UDim2.new(1, -20, 0, 22), UDim2.fromOffset(12, 64), 16)
 incomeLabel.TextColor3 = Color3.fromRGB(30, 120, 50)
+local powerLabel = label(top, UDim2.new(1, -20, 0, 22), UDim2.fromOffset(12, 88), 16)
+local roadLabel = label(top, UDim2.new(1, -20, 0, 22), UDim2.fromOffset(12, 110), 16)
+roadLabel.TextColor3 = Color3.fromRGB(190, 40, 40)
 
 local toast = label(gui, UDim2.fromOffset(460, 30), UDim2.new(0.5, -230, 0, 20), 20)
 toast.TextXAlignment = Enum.TextXAlignment.Center
@@ -167,6 +172,31 @@ gridLayout.CellPadding = UDim2.fromOffset(8, 8)
 gridLayout.SortOrder = Enum.SortOrder.LayoutOrder
 gridLayout.Parent = grid
 
+-- Knop om een gebouw te draaien (ook met de R-toets). Alleen zichtbaar tijdens het bouwen.
+local DRAAI_STAPPEN = { "auto", 0, 3, 1, 2 } -- automatisch, dan met de klok mee
+local DRAAI_PIJL = { [0] = "↑", [3] = "→", [1] = "↓", [2] = "←" }
+local draaiStap = 1
+local rotateButton = button(gui, UDim2.fromOffset(SMALL and 96 or 120, 30), "", Color3.fromRGB(70, 120, 200))
+rotateButton.AnchorPoint = Vector2.new(1, 1)
+rotateButton.TextSize = 14
+rotateButton.Visible = false
+
+-- nil = automatisch met de deur naar de weg, anders 0 = -Z, 1 = +Z, 2 = -X, 3 = +X
+local function chosenFacing(): number?
+	local stap = DRAAI_STAPPEN[draaiStap]
+	return stap ~= "auto" and stap or nil
+end
+local function updateRotateText()
+	local f = chosenFacing()
+	rotateButton.Text = f and ("↻ Draai (R) " .. DRAAI_PIJL[f]) or "↻ Draai (R): auto"
+end
+local function rotate()
+	draaiStap = draaiStap % #DRAAI_STAPPEN + 1
+	updateRotateText()
+end
+rotateButton.Activated:Connect(rotate)
+updateRotateText()
+
 local function layoutPanel()
 	local h = collapsed and 54 or PANEL_H
 	bottom.Size = UDim2.new(1, -24, 0, h)
@@ -174,6 +204,7 @@ local function layoutPanel()
 	grid.Visible = not collapsed
 	foldButton.Text = collapsed and "Menu" or "Verberg"
 	foldButton.Position = UDim2.new(1, -12, 1, -h - 16)
+	rotateButton.Position = UDim2.new(1, -100, 1, -h - 16)
 end
 foldButton.Activated:Connect(function()
 	collapsed = not collapsed
@@ -199,11 +230,38 @@ for _, list in byCat do
 end
 
 -- Spookvorm onder de muis ---------------------------------------------------------
+local rangePart: Part? = nil -- vierkant dat het bereik van een voorziening laat zien
+local doorMarker: Model? = nil -- deurtje en pijl die laten zien waar de voordeur komt
+local dragFolder: Folder? = nil -- voorbeeld van de weg die je aan het slepen bent
+local dragCells: { { number } } = {}
+local dragSeen: { [string]: boolean } = {}
+local dragging = false
+
+local function clearDrag()
+	dragging = false
+	dragCells, dragSeen = {}, {}
+	lastPreview = ""
+	if dragFolder then
+		dragFolder:Destroy()
+		dragFolder = nil
+	end
+end
+
 local function clearGhost()
 	if ghost then
 		ghost:Destroy()
 		ghost = nil
 	end
+	if rangePart then
+		rangePart:Destroy()
+		rangePart = nil
+	end
+	if doorMarker then
+		doorMarker:Destroy()
+		doorMarker = nil
+	end
+	rotateButton.Visible = false
+	clearDrag()
 	infoGui, infoLabel, lastPreview = nil, nil, ""
 	mode, selected = nil, nil
 	mouse.TargetFilter = nil
@@ -225,7 +283,43 @@ end
 local function selectBuilding(def)
 	clearGhost()
 	mode, selected = "build", def
-	makeGhost(Vector3.new(def.cells[1] * Config.CellSize, def.height, def.cells[2] * Config.CellSize))
+	makeGhost(Vector3.new(def.cells[1] * Config.CellSize, math.max(def.height, 0.6), def.cells[2] * Config.CellSize))
+	if not def.isRoad and def.cat ~= Config.CatPower then
+		-- Deurtje + pijl op de grond: zo zie je welke kant de voordeur op komt
+		local m = Instance.new("Model")
+		m.Name = "Voordeur"
+		for _, info in { { "Deur", Vector3.new(2, 3.4, 0.4), Color3.fromRGB(120, 75, 45) }, { "Pijl", Vector3.new(2.4, 0.3, 2), Color3.fromRGB(255, 220, 60) } } do
+			local p = Instance.new("Part")
+			p.Name = info[1]
+			p.Anchored = true
+			p.CanCollide = false
+			p.CanQuery = false
+			p.CanTouch = false
+			p.Size = info[2]
+			p.Color = info[3]
+			p.Material = Enum.Material.Neon
+			p.Parent = m
+		end
+		m.Parent = workspace
+		doorMarker = m
+		rotateButton.Visible = true
+	end
+	local r = Config.ServiceRange(def)
+	if r > 0 then
+		local cs = Config.CellSize
+		local p = Instance.new("Part")
+		p.Name = "Bereik"
+		p.Anchored = true
+		p.CanCollide = false
+		p.CanQuery = false
+		p.CanTouch = false
+		p.Transparency = 0.75
+		p.Material = Enum.Material.Neon
+		p.Color = Color3.fromRGB(90, 180, 255)
+		p.Size = Vector3.new((def.cells[1] + 2 * r) * cs, 0.2, (def.cells[2] + 2 * r) * cs)
+		p.Parent = workspace
+		rangePart = p
+	end
 end
 
 local function selectLand()
@@ -263,11 +357,35 @@ local function refreshUI()
 	coinsLabel.Text = "💰 " .. fmt(state.coins)
 	cityLabel.Text = string.format("%s · %s inwoners", Config.Tiers[state.tier].name, fmt(state.pop))
 	incomeLabel.Text = "+" .. fmt(state.income) .. " per seconde"
+	local supply, demand = state.stroom or 0, state.stroomNodig or 0
+	if demand > supply then
+		local pct = math.floor((Config.StroomFactor(supply, demand) - 1) * 100 + 0.5)
+		powerLabel.Text = string.format("⚡ %s / %s  Te weinig stroom! (+%d%%)", fmt(demand), fmt(supply), pct)
+		powerLabel.TextColor3 = Color3.fromRGB(190, 40, 40)
+	else
+		local pct = math.floor(Config.StroomBonus * 100 + 0.5)
+		powerLabel.Text = string.format("⚡ Stroom %s/%s · inkomen +%d%%", fmt(demand), fmt(supply), pct)
+		powerLabel.TextColor3 = Color3.fromRGB(40, 90, 170)
+	end
+	local noRoad = state.noRoad or 0
+	roadLabel.Text = noRoad > 0 and string.format("🚧 %d gebouw%s zonder weg", noRoad, noRoad == 1 and "" or "en") or ""
 	landButton.Text = string.format("Land kopen\n💰 %s (%d stuks)", fmt(state.parcelCost), state.parcelCount)
 	for id, b in buttons do
 		local def = Config.ById[id]
 		if state.tier >= def.tier then
-			b.Text = string.format("%s\n💰 %s · +%s/s", def.name, fmt(def.cost), fmt(def.income))
+			local extra = ""
+			if def.power > 0 then
+				extra = "\n⚡ +" .. fmt(def.power) .. " stroom"
+			elseif def.use > 0 then
+				extra = "\n⚡ -" .. fmt(def.use)
+			end
+			if def.isRoad then
+				b.Text = string.format("%s · 💰 %s per vakje\nLinks slepen: bouwen\nRechts klik: ongedaan", def.name, fmt(def.cost))
+			elseif def.income > 0 then
+				b.Text = string.format("%s\n💰 %s · +%s/s%s", def.name, fmt(def.cost), fmt(def.income), extra)
+			else
+				b.Text = string.format("%s\n💰 %s%s", def.name, fmt(def.cost), extra)
+			end
 			b.BackgroundColor3 = state.coins >= def.cost and Color3.fromRGB(70, 130, 220) or Color3.fromRGB(120, 120, 135)
 		else
 			b.Text = string.format("%s\n🔒 %s", def.name, Config.Tiers[def.tier].name)
@@ -309,15 +427,16 @@ local function showCategory(i: number)
 	refreshUI()
 end
 
-for i, name in Config.Categories do
+for order, i in Config.TabOrder do
+	local name = Config.Categories[i]
 	local tb = button(tabs, UDim2.fromOffset(SMALL and 96 or 110, 36), string.format("%s (%d)", name, #byCat[i]), Color3.fromRGB(70, 130, 220))
-	tb.LayoutOrder = i
+	tb.LayoutOrder = order
 	tb.Activated:Connect(function()
 		showCategory(i)
 	end)
 	tabButtons[i] = tb
 end
-showCategory(1)
+showCategory(Config.TabOrder[1])
 
 local lastNotice = nil
 remotes:WaitForChild("State").OnClientEvent:Connect(function(newState)
@@ -435,6 +554,59 @@ local function lookup(x: number, z: number)
 	return getOcc()[x .. "," .. z]
 end
 
+local function isRoadCell(x: number, z: number): boolean
+	local rec = lookup(x, z)
+	return rec ~= nil and rec.def.isRoad == true
+end
+
+-- Weg slepen: elk vakje waar je overheen gaat wordt weg.
+-- Tussen twee vakjes vullen we de gaten op, zonder schuine stappen.
+local function addDragCell(gx: number, gz: number)
+	local k = gx .. "," .. gz
+	if dragSeen[k] or #dragCells >= 200 then
+		return
+	end
+	dragSeen[k] = true
+	table.insert(dragCells, { gx, gz })
+	if not dragFolder then
+		dragFolder = Instance.new("Folder")
+		dragFolder.Name = "WegVoorbeeld"
+		dragFolder.Parent = workspace
+	end
+	local cs = Config.CellSize
+	local p = Instance.new("Part")
+	p.Anchored = true
+	p.CanCollide = false
+	p.CanQuery = false
+	p.CanTouch = false
+	p.Transparency = 0.4
+	p.Material = Enum.Material.Neon
+	p.Size = Vector3.new(cs - 0.4, 0.5, cs - 0.4)
+	p.Position = Vector3.new((gx + 0.5) * cs, 0.5, (gz + 0.5) * cs)
+	local free = lookup(gx, gz) == nil and owns(Config.ParcelOfCell(gx), Config.ParcelOfCell(gz))
+	p.Color = free and Color3.fromRGB(80, 255, 120) or Color3.fromRGB(255, 80, 80)
+	p.Parent = dragFolder
+end
+
+local function dragTo(gx: number, gz: number)
+	local last = dragCells[#dragCells]
+	if not last then
+		addDragCell(gx, gz)
+		return
+	end
+	local x, z = last[1], last[2]
+	local steps = 0
+	while (x ~= gx or z ~= gz) and steps < 400 do
+		steps += 1
+		if math.abs(gx - x) >= math.abs(gz - z) then
+			x += gx > x and 1 or -1
+		else
+			z += gz > z and 1 or -1
+		end
+		addDragCell(x, z)
+	end
+end
+
 
 local function pctText(b: number): string
 	local pct = math.floor(b * 100 + 0.5)
@@ -499,6 +671,13 @@ local function updatePreview(def, gx: number, gz: number)
 	local mult, found = Config.NeighborEffects(def, gx, gz, lookup)
 	local lines = {}
 	local shown = 0
+	if not def.isRoad and not Config.HasRoad(def, gx, gz, isRoadCell) then
+		table.insert(lines, "🚧 Geen weg ernaast!")
+	end
+	local range, rangeName = Config.ServiceRange(def)
+	if range > 0 then
+		table.insert(lines, "Bereik " .. rangeName .. ": " .. range .. " vakjes")
+	end
 	for _, f in found do
 		table.insert(lines, pctText(f.regel.bonus) .. " " .. f.regel.naam)
 		if shown < 15 then
@@ -528,6 +707,11 @@ local function updatePreview(def, gx: number, gz: number)
 		infoLabel.Text = ""
 		return
 	end
+	if lines[1] == "🚧 Geen weg ernaast!" then
+		infoLabel.Text = table.concat(lines, "\n")
+		infoLabel.TextColor3 = RED
+		return
+	end
 	if def.income > 0 and #found > 0 then
 		table.insert(lines, 1, "Inkomen " .. pctText(mult - 1) .. " (+" .. fmt(Config.BonusIncome(def.income, mult)) .. "/s)")
 	end
@@ -551,9 +735,31 @@ RunService.RenderStepped:Connect(function()
 	elseif mode == "build" and selected then
 		local def = selected
 		local gx, gz = Config.SnapCell(def, p.X, p.Z)
-		ghost.Position = Vector3.new((gx + def.cells[1] / 2) * cs, def.height / 2 + 0.2, (gz + def.cells[2] / 2) * cs)
-		ghost.Color = (footprintOwned(def, gx, gz) and state.coins >= def.cost) and GREEN or RED
-		updatePreview(def, gx, gz)
+		ghost.Position = Vector3.new((gx + def.cells[1] / 2) * cs, ghost.Size.Y / 2 + 0.2, (gz + def.cells[2] / 2) * cs)
+		local roadOk = def.isRoad or Config.HasRoad(def, gx, gz, isRoadCell)
+		ghost.Color = (footprintOwned(def, gx, gz) and state.coins >= def.cost and roadOk) and GREEN or RED
+		if rangePart then
+			rangePart.Position = Vector3.new(ghost.Position.X, 0.45, ghost.Position.Z)
+		end
+		if doorMarker then
+			local f = chosenFacing() or Gebouwen.WegKant(def, gx, gz, isRoadCell) or 0
+			local dir = Gebouwen.Richting[f]
+			local half = (f >= 2 and def.cells[1] or def.cells[2]) * cs / 2
+			local mid = Vector3.new(ghost.Position.X, 0, ghost.Position.Z)
+			local deur = mid + dir * (half + 0.25) + Vector3.new(0, 1.9, 0)
+			local pijl = mid + dir * (half + 1.4) + Vector3.new(0, 0.4, 0)
+			doorMarker.Deur.CFrame = CFrame.lookAt(deur, deur + dir)
+			doorMarker.Pijl.CFrame = CFrame.lookAt(pijl, pijl + dir)
+		end
+		if dragging and def.isRoad then
+			dragTo(gx, gz)
+			if infoLabel then
+				infoLabel.Text = string.format("%d stukken weg · 💰 %s", #dragCells, fmt(#dragCells * def.cost))
+				infoLabel.TextColor3 = state.coins >= #dragCells * def.cost and GREEN or RED
+			end
+		else
+			updatePreview(def, gx, gz)
+		end
 	elseif mode == "demolish" then
 		local gx, gz = math.floor(p.X / cs), math.floor(p.Z / cs)
 		ghost.Position = Vector3.new((gx + 0.5) * cs, 3.2, (gz + 0.5) * cs)
@@ -566,7 +772,7 @@ local function act(p: Vector3)
 	if mode == "land" then
 		ok, msg = remotes:WaitForChild("Buy"):InvokeServer(Config.SnapParcel(p.X), Config.SnapParcel(p.Z))
 	elseif mode == "build" and selected then
-		ok, msg = remotes:WaitForChild("Place"):InvokeServer(selected.id, p)
+		ok, msg = remotes:WaitForChild("Place"):InvokeServer(selected.id, p, chosenFacing())
 	elseif mode == "demolish" then
 		ok, msg = remotes:WaitForChild("Demolish"):InvokeServer(p)
 	end
@@ -579,12 +785,42 @@ end
 local touchStart: Vector2? = nil
 local touchTime = 0
 
+-- Rechtermuisknop bij wegen: kort klikken = laatste weg ongedaan maken.
+-- (Rechts ingedrukt houden en slepen draait nog steeds de camera.)
+local rightStart: Vector2? = nil
+local rightTime = 0
+
+local function roadMode(): boolean
+	return mode == "build" and selected ~= nil and selected.isRoad == true
+end
+
 UserInputService.InputBegan:Connect(function(input, processed)
 	if processed or not state then
 		return
 	end
+	if input.UserInputType == Enum.UserInputType.MouseButton2 and roadMode() then
+		if dragging then
+			-- Tijdens het slepen: deze weg niet bouwen
+			clearDrag()
+			showToast("Weg geannuleerd", true)
+		else
+			rightStart = UserInputService:GetMouseLocation()
+			rightTime = os.clock()
+		end
+		return
+	end
 	if input.KeyCode == Enum.KeyCode.Q or input.KeyCode == Enum.KeyCode.X then
 		clearGhost()
+	elseif input.KeyCode == Enum.KeyCode.R and doorMarker then
+		rotate()
+	elseif input.UserInputType == Enum.UserInputType.MouseButton1 and mode == "build" and selected and selected.isRoad then
+		-- Weg: muis ingedrukt houden en slepen, loslaten om te bouwen
+		lastTouch = nil
+		clearDrag()
+		dragging = true
+		local p = mouse.Hit.Position
+		local gx, gz = Config.SnapCell(selected, p.X, p.Z)
+		addDragCell(gx, gz)
 	elseif input.UserInputType == Enum.UserInputType.MouseButton1 and mode then
 		lastTouch = nil
 		act(mouse.Hit.Position)
@@ -595,6 +831,28 @@ UserInputService.InputBegan:Connect(function(input, processed)
 end)
 
 UserInputService.InputEnded:Connect(function(input, processed)
+	if input.UserInputType == Enum.UserInputType.MouseButton2 then
+		local start = rightStart
+		rightStart = nil
+		if start and roadMode() and os.clock() - rightTime < 0.35 and (UserInputService:GetMouseLocation() - start).Magnitude < 8 then
+			local ok, msg = remotes:WaitForChild("UndoRoads"):InvokeServer()
+			if msg then
+				showToast(msg, ok)
+			end
+		end
+		return
+	end
+	if input.UserInputType == Enum.UserInputType.MouseButton1 and dragging then
+		local cells = dragCells
+		clearDrag()
+		if #cells > 0 then
+			local ok, msg = remotes:WaitForChild("PlaceRoads"):InvokeServer(cells)
+			if msg then
+				showToast(msg, ok)
+			end
+		end
+		return
+	end
 	if input.UserInputType ~= Enum.UserInputType.Touch or not touchStart then
 		return
 	end

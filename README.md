@@ -6,14 +6,20 @@ Begin met een klein perceel en bouw het uit tot een metropool.
 
 - Je start met 100 munten en één stuk land (6x6 vakjes) in een grote open wereld.
 - Kies een gebouw onderin, beweeg de muis over je land en klik om te bouwen. `Q` of `X` annuleert.
-- Elk gebouw levert elke seconde munten op. Huizen en flats brengen inwoners.
+- De voordeur komt vanzelf aan de kant van de weg. Wil je zelf kiezen, druk dan op `R` of de knop "Draai" (auto, ↑, →, ↓, ←). Het gele pijltje bij het spookblok laat zien waar de deur komt.
+- **Wegen**: elk gebouw moet aan een weg liggen, anders verdient het niets. Sleep met de linkermuisknop om een weg te bouwen. Kort rechts klikken haalt de laatst gebouwde weg weer weg, met al je geld terug.
+- Elk gebouw levert elke seconde munten op. Een duurder gebouw levert altijd meer op. Huizen en flats brengen inwoners.
+- **Stroom**: gebouwen met genoeg stroom verdienen +50%. Bouw windmolens en centrales (tab Energie).
 - Met meer inwoners stijgt je stad: Gehucht, Dorp, Stad, Grote stad, Metropool. Elk niveau ontgrendelt nieuwe gebouwen (1000 verschillende gebouwen: 40 soorten in 25 uitvoeringen, in 7 categorieën).
 - **Buren-bonus**: waar je bouwt telt. Een gebouw verdient meer of minder door wat ernaast staat (elke regel telt één keer per gebouw):
   - Parkje naast een woning: woning +50%.
   - Flat of Woontoren naast een Bakkerij of Café: winkel +30%.
   - Industrie (boerderij, magazijn, recycling, kerncentrale) naast een woning: woning −25%.
   - Kerkje binnen 2 vakjes van een woning: woning +15%.
-  - Politiebureau of Brandweerkazerne binnen 2 vakjes: elk gebouw +20% (allebei samen +40%).
+  - Politiebureau en Brandweerkazerne binnen 6 vakjes: elk gebouw +25% per voorziening.
+  - Ziekenhuis (8 vakjes) en School of Bibliotheek (6 vakjes): woning +25% per voorziening.
+  - Vrije tijd (4 vakjes) en Winkels of Eten (3 vakjes): woning +15% per voorziening.
+  - Kolencentrale binnen 3 vakjes van een woning: woning −30%.
   - Tijdens het bouwen zie je boven het spookgebouw de bonus. Buren die helpen worden groen, buren die hinderen rood.
   - De regels staan in `Config.NeighborRules` in `src/shared/Config.luau`.
 - Met "Land kopen" koop je een stuk land naast je eigen stad, in elke richting. Hoe meer land je hebt, hoe duurder het volgende stuk.
@@ -41,5 +47,7 @@ Voer in deze map `rojo serve` uit en klik in Studio op Connect in de Rojo-plugin
 ## Structuur
 
 - `src/shared/Config.luau`: gebouwen, niveaus, prijzen (hier balanceer je).
+- `src/shared/Gebouwen.luau`: hoe elk gebouw eruitziet, met per gebouwtype een eigen functie (ramen, deuren, daken, borden). Ook de dag/nacht-cyclus met verlichte ramen.
+- `tools/bouw.py`: maakt `installeer.lua` en `LoadenCityTycoon.rbxlx` opnieuw uit `src/` (`python3 tools/bouw.py`).
 - `src/server/Main.server.luau`: wereld, economie, plaatsen, opslaan.
 - `src/client/Client.client.luau`: HUD en bouwmenu.

@@ -23,16 +23,20 @@ Config.Tiers = {
 
 -- tier = vanaf welk stadsniveau het gebouw te koop is.
 -- cells = footprint in rastervakjes, height = hoogte in studs.
-Config.Categories = { "Wonen", "Winkels", "Eten", "Publiek", "Vrije tijd", "Industrie", "Kantoor" }
+Config.Categories = { "Wonen", "Winkels", "Eten", "Publiek", "Vrije tijd", "Industrie", "Kantoor", "Wegen", "Energie" }
+Config.CatRoads = 8
+Config.CatPower = 9
+-- Volgorde van de tabbladen in het bouwmenu: eerst wegen en stroom, dan de rest.
+Config.TabOrder = { 8, 9, 1, 2, 3, 4, 5, 6, 7 }
 
 -- 40 gebouwtypes x 25 uitvoeringen = 1000 gebouwen.
 -- { key, naam, categorie, cellen, hoogte, kosten, inkomen, inwoners, niveau, kleur, dak }
--- Het inkomen hieronder bepaalt alleen of een soort iets sneller of trager terugverdient
--- dan gemiddeld. Het echte inkomen volgt uit de prijs en Config.Payback (zie onder).
+-- De kolom inkomen wordt niet meer gebruikt: het echte inkomen volgt alleen uit de prijs
+-- (Config.Payback, zie onder). Zo verdient een duurder gebouw altijd meer.
 local ARCHETYPES = {
 	{ "House", "Huisje", 1, { 1, 1 }, 6, 50, 1, 4, 1, { 252, 228, 150 }, { 205, 95, 65 } },
 	{ "Bungalow", "Bungalow", 1, { 1, 1 }, 5, 90, 2, 6, 1, { 200, 230, 200 }, { 150, 90, 70 } },
-	{ "Villa", "Villa", 1, { 2, 2 }, 9, 400, 7, 10, 2, { 255, 235, 205 }, { 170, 70, 60 } },
+	{ "Villa", "Villa", 1, { 2, 2 }, 9, 400, 7, 16, 2, { 255, 235, 205 }, { 170, 70, 60 } },
 	{ "Townhouse", "Rijtjeshuis", 1, { 3, 1 }, 9, 300, 6, 12, 2, { 225, 150, 120 }, { 110, 70, 60 } },
 	{ "Apartment", "Flat", 1, { 2, 2 }, 24, 900, 20, 40, 3, { 214, 160, 110 }, { 120, 120, 130 } },
 	{ "Tower", "Woontoren", 1, { 2, 2 }, 50, 4000, 90, 160, 4, { 170, 190, 215 }, { 90, 90, 110 } },
@@ -109,12 +113,23 @@ Config.Variants = #ADJECTIVES
 
 local FLAT = { Park = true, Pool = true, Funfair = true }
 
--- Terugverdientijd in seconden per stadsniveau: 90 s bij Gehucht, ongeveer 16 minuten bij Utopia.
--- Hogere niveaus verdienen meer per vakje, maar het duurt langer voor ze zich terugbetalen.
-Config.PaybackStart = 90
-Config.PaybackGrowth = 1.4
-function Config.Payback(tier: number): number
-	return Config.PaybackStart * Config.PaybackGrowth ^ (tier - 1)
+-- Inkomen hangt alleen af van de prijs, dus duurder = altijd meer munten per seconde.
+-- Terugverdientijd zonder bonussen: 100 s voor een gebouw van 50 munten,
+-- ongeveer 6 minuten voor 4.000 en 25 minuten voor 500.000.
+-- Stroom en voorzieningen maken dat 2 tot 4 keer zo snel (zie Buren-bonus en stroom).
+Config.PaybackStart = 100
+Config.PaybackGrowth = 0.3
+function Config.Payback(cost: number): number
+	return Config.PaybackStart * (cost / 50) ^ Config.PaybackGrowth
+end
+
+-- Huizen geven ook inwoners en voorzieningen geven bonussen aan anderen,
+-- daarom verdienen ze zelf iets minder.
+Config.CatIncome = { [1] = 0.85, [4] = 0.9 }
+
+function Config.IncomeFor(cost: number, cat: number): number
+	local inc = cost / Config.Payback(cost) * (Config.CatIncome[cat] or 1)
+	return math.max(0.1, math.floor(inc * 10 + 0.5) / 10)
 end
 
 local function rgb(c)
@@ -125,8 +140,6 @@ Config.Buildings = {}
 Config.ById = {}
 for a, row in ARCHETYPES do
 	local key, name, cat, cells, height, cost, income, pop, tier, body, roof = table.unpack(row)
-	-- Iets sneller of trager dan gemiddeld (40 s in de tabel), maar nooit veel.
-	local speed = math.clamp((cost / income) / 40, 0.85, 1.2)
 	for v = 0, Config.Variants - 1 do
 		local pal = PALETTES[(v * 5 + a * 3) % #PALETTES + 1]
 		local vTier = math.min(#Config.Tiers, tier + v // 6)
@@ -140,8 +153,8 @@ for a, row in ARCHETYPES do
 			cells = cells,
 			height = FLAT[key] and height or math.floor(height * (1 + 0.045 * v) + 0.5),
 			cost = vCost,
-			income = math.max(1, math.floor(vCost / (Config.Payback(vTier) * speed) + 0.5)),
-			pop = math.floor(pop * 1.1 ^ v + 0.5),
+			income = Config.IncomeFor(vCost, cat),
+			pop = math.floor(pop * 1.14 ^ v + 0.5), -- groeit iets sneller dan de prijs
 			tier = vTier,
 			color = v == 0 and rgb(body) or rgb(pal[1]),
 			roof = roof and (v == 0 and rgb(roof) or rgb(pal[2])) or nil,
@@ -154,19 +167,127 @@ for a, row in ARCHETYPES do
 	end
 end
 
+-- Wegen en energie ----------------------------------------------------------------
+-- Net als in SimCity: elk gebouw moet aan een weg liggen, anders verdient het niets.
+-- Gebouwen gebruiken stroom (⚡). Centrales maken stroom. Is er te weinig stroom,
+-- dan krijgen gebouwen minder stroom-bonus.
+Config.BaseStroom = 10 -- gratis stroom van het net, genoeg voor de eerste huisjes
+Config.StroomBonus = 0.5 -- gebouw met stroom verdient 50% meer
+
+local function extra(def)
+	table.insert(Config.Buildings, def)
+	Config.ById[def.id] = def
+	if def.variant == 0 then
+		Config.ById[def.arch] = def
+	end
+end
+
+extra({
+	id = "Road",
+	arch = "Road",
+	variant = 0,
+	name = "Weg",
+	cat = Config.CatRoads,
+	cells = { 1, 1 },
+	height = 0.4,
+	cost = 10,
+	income = 0,
+	pop = 0,
+	tier = 1,
+	color = rgb({ 70, 70, 78 }),
+	isRoad = true,
+})
+
+-- { key, naam, cellen, hoogte, kosten, stroom, niveau, kleur }
+local PLANTS = {
+	{ "Windmill", "Windmolen", { 1, 1 }, 18, 80, 10, 1, { 245, 245, 245 } },
+	{ "Solar", "Zonnepark", { 2, 2 }, 1, 450, 70, 2, { 60, 80, 140 } },
+	{ "Coal", "Kolencentrale", { 3, 2 }, 12, 2500, 450, 3, { 120, 110, 105 } },
+	{ "Gas", "Gascentrale", { 3, 3 }, 14, 12000, 2500, 5, { 200, 200, 190 } },
+	{ "Fusion", "Fusiecentrale", { 4, 4 }, 20, 90000, 20000, 7, { 150, 220, 255 } },
+}
+for _, row in PLANTS do
+	local key, name, cells, height, cost, power, tier, color = table.unpack(row)
+	extra({
+		id = "E_" .. key,
+		arch = key,
+		variant = 0,
+		name = name,
+		cat = Config.CatPower,
+		cells = cells,
+		height = height,
+		cost = cost,
+		income = 0,
+		pop = 0,
+		tier = tier,
+		color = rgb(color),
+		power = power,
+	})
+end
+
+-- Stroomverbruik: groter en hoger niveau = meer stroom. Parkjes gebruiken niets.
+local NO_POWER = { Park = true }
+for _, def in Config.Buildings do
+	def.power = def.power or 0
+	if def.arch == "Factory" then
+		-- De Kerncentrale uit Industrie maakt nu ook stroom.
+		def.power = math.floor(300 * 1.13 ^ def.variant + 0.5)
+	end
+	if def.isRoad or def.power > 0 or NO_POWER[def.arch] then
+		def.use = 0
+	else
+		def.use = def.cells[1] * def.cells[2] * def.tier
+	end
+end
+
+-- Ligt er een weg direct naast dit gebouw (niet schuin)?
+-- isRoad(x, z) geeft true als op dat vakje een weg ligt.
+function Config.HasRoad(def, gx: number, gz: number, isRoad): boolean
+	if def.isRoad then
+		return true
+	end
+	local w, d = def.cells[1], def.cells[2]
+	for x = gx, gx + w - 1 do
+		if isRoad(x, gz - 1) or isRoad(x, gz + d) then
+			return true
+		end
+	end
+	for z = gz, gz + d - 1 do
+		if isRoad(gx - 1, z) or isRoad(gx + w, z) then
+			return true
+		end
+	end
+	return false
+end
+
+-- Vermenigvuldiger voor gebouwen die stroom gebruiken: 1,5 bij genoeg stroom,
+-- minder als er te weinig is (bij helemaal geen stroom 1, dus nooit minder dan normaal).
+function Config.StroomFactor(supply: number, demand: number): number
+	local r = demand <= 0 and 1 or math.min(1, supply / demand)
+	return 1 + Config.StroomBonus * r
+end
+
 -- Buren-bonus ---------------------------------------------------------------------
 -- Een gebouw verdient meer of minder afhankelijk van wat er naast staat.
 -- van = welk gebouw de bonus geeft, voor = welk gebouw de bonus krijgt.
 -- arch = gebouwsoort (key uit ARCHETYPES), cat = categorienummer, "alles" = elk gebouw.
 -- afstand = hoeveel vakjes tussen de gebouwen mag zitten (1 = ernaast, ook schuin).
 -- Elke regel telt maar één keer per gebouw, ook als er meer van zulke buren zijn.
+local GEBOUWEN = { cat = { [1] = true, [2] = true, [3] = true, [4] = true, [5] = true, [6] = true, [7] = true } }
+local WONEN = { cat = { [1] = true } }
 Config.NeighborRules = {
-	{ naam = "Parkje", van = { arch = { Park = true } }, voor = { cat = { [1] = true } }, bonus = 0.5, afstand = 1 },
+	{ naam = "Parkje", van = { arch = { Park = true } }, voor = WONEN, bonus = 0.5, afstand = 1 },
 	{ naam = "Veel klanten", van = { arch = { Apartment = true, Tower = true } }, voor = { arch = { Bakery = true, Cafe = true } }, bonus = 0.3, afstand = 1 },
-	{ naam = "Industrie", van = { cat = { [6] = true } }, voor = { cat = { [1] = true } }, bonus = -0.25, afstand = 1 },
-	{ naam = "Kerkje", van = { arch = { Church = true } }, voor = { cat = { [1] = true } }, bonus = 0.15, afstand = 2 },
-	{ naam = "Politie", van = { arch = { Police = true } }, voor = "alles", bonus = 0.2, afstand = 2 },
-	{ naam = "Brandweer", van = { arch = { Firestation = true } }, voor = "alles", bonus = 0.2, afstand = 2 },
+	{ naam = "Industrie", van = { cat = { [6] = true } }, voor = WONEN, bonus = -0.25, afstand = 1 },
+	{ naam = "Kerkje", van = { arch = { Church = true } }, voor = WONEN, bonus = 0.15, afstand = 2 },
+	-- Voorzieningen met een bereik (in vakjes; een stuk land is 6 vakjes breed)
+	{ naam = "Politie", van = { arch = { Police = true } }, voor = GEBOUWEN, bonus = 0.25, afstand = 6, voorziening = true },
+	{ naam = "Brandweer", van = { arch = { Firestation = true } }, voor = GEBOUWEN, bonus = 0.25, afstand = 6, voorziening = true },
+	{ naam = "Ziekenhuis", van = { arch = { Hospital = true } }, voor = WONEN, bonus = 0.25, afstand = 8, voorziening = true },
+	{ naam = "School", van = { arch = { School = true, Library = true } }, voor = WONEN, bonus = 0.25, afstand = 6, voorziening = true },
+	{ naam = "Uitgaan", van = { cat = { [5] = true } }, voor = WONEN, bonus = 0.15, afstand = 4, voorziening = true },
+	{ naam = "Winkels", van = { cat = { [2] = true, [3] = true } }, voor = WONEN, bonus = 0.15, afstand = 3, voorziening = true },
+	{ naam = "Vieze lucht", van = { arch = { Coal = true } }, voor = WONEN, bonus = -0.3, afstand = 3 },
 }
 
 Config.NeighborMaxRange = 0
@@ -218,6 +339,17 @@ function Config.NeighborEffects(def, gx: number, gz: number, lookup): (number, {
 		end
 	end
 	return math.max(0, 1 + sum), found
+end
+
+-- Hoe ver reikt deze voorziening (politie, school...)? 0 als het geen voorziening is.
+function Config.ServiceRange(def): (number, string?)
+	local best, name = 0, nil
+	for _, rule in Config.NeighborRules do
+		if rule.voorziening and matches(rule.van, def) and rule.afstand > best then
+			best, name = rule.afstand, rule.naam
+		end
+	end
+	return best, name
 end
 
 -- Welke bestaande gebouwen veranderen als je dit gebouw hier neerzet?
