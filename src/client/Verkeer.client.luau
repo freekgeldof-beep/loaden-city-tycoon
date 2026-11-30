@@ -28,6 +28,7 @@ carFolder.Parent = workspace
 
 -- Welke vakjes zijn weg? We lezen de eigen stad uit (de server zet BuildingId, GX en GZ).
 local wegen: { [string]: boolean } = {}
+local wegModel: { [string]: Instance } = {} -- om te zien of er een stoplicht staat
 local wegLijst: { Vector3 } = {}
 local vuil = true
 local stad: Instance? = nil
@@ -41,13 +42,15 @@ local function isWeg(x: number, z: number): boolean
 end
 
 local function wegenLezen()
-	wegen, wegLijst = {}, {}
+	wegen, wegLijst, wegModel = {}, {}, {}
 	if stad then
 		for _, m in stad:GetChildren() do
-			if m:GetAttribute("BuildingId") == "Road" then
+			local def = Config.ById[m:GetAttribute("BuildingId") or ""]
+			if def and def.isRoad then -- alle soorten wegen (straat, laan, snelweg...)
 				local gx, gz = m:GetAttribute("GX"), m:GetAttribute("GZ")
 				if gx and gz then
 					wegen[k(gx, gz)] = true
+					wegModel[k(gx, gz)] = m
 					table.insert(wegLijst, Vector3.new(gx, 0, gz))
 				end
 			end
@@ -114,6 +117,37 @@ local function maakAuto()
 end
 
 local autos = {}
+
+-- Stoplichten ----------------------------------------------------------------------------
+-- Mag een auto die in richting `dir` rijdt het kruispunt op vakje (x, z) op?
+local function groenVoor(x: number, z: number, dir: Vector3): boolean
+	local m = wegModel[k(x, z)]
+	if not (m and m.Parent and m:GetAttribute("Stoplicht")) then
+		return true
+	end
+	local as = math.abs(dir.X) > 0.5 and "x" or "z"
+	return Config.Stoplicht(workspace:GetServerTimeNow(), x, z, as) == "groen"
+end
+
+-- Lampjes aan en uit zetten (iedereen ziet dezelfde kleur, want het hangt van de servertijd af).
+task.spawn(function()
+	while true do
+		task.wait(0.25)
+		local t = workspace:GetServerTimeNow()
+		for _, m in wegModel do
+			if m.Parent and m:GetAttribute("Stoplicht") then
+				local gx, gz = m:GetAttribute("GX"), m:GetAttribute("GZ")
+				for _, lamp in m:GetChildren() do
+					local as = lamp:GetAttribute("As")
+					if as and gx and gz then
+						local aan = Config.Stoplicht(t, gx, gz, as) == lamp:GetAttribute("Kleur")
+						lamp.Transparency = aan and 0 or 0.6
+					end
+				end
+			end
+		end
+	end
+end)
 
 -- Welke kant gaat de auto op na dit vakje? Liefst rechtdoor, nooit terug.
 local function kiesRichting(x: number, z: number, binnen: Vector3): Vector3?
@@ -230,6 +264,13 @@ RunService.Heartbeat:Connect(function(dt)
 					wacht = true
 					break
 				end
+			end
+		end
+		-- Rood of oranje stoplicht op het volgende vakje? Dan wachten voor de streep.
+		if not wacht and not a.weg and a.t >= 0.6 and a.t < 1 then
+			local volgend = a.cell + a.uit
+			if not groenVoor(volgend.X, volgend.Z, a.uit) then
+				wacht = true
 			end
 		end
 		if (not a.weg or a.zicht > 0) and not wacht then

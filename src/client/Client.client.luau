@@ -383,7 +383,7 @@ local function refreshUI()
 				extra = "\n⚡ -" .. fmt(def.use)
 			end
 			if def.isRoad then
-				b.Text = string.format("%s · 💰 %s per vakje\nLinks slepen: bouwen\nRechts klik: ongedaan", def.name, fmt(def.cost))
+				b.Text = string.format("%s · 💰 %s\n%s\nSlepen · rechts = terug", def.name, fmt(def.cost), def.desc or "")
 			elseif def.income > 0 then
 				b.Text = string.format("%s\n💰 %s · +%s/s%s", def.name, fmt(def.cost), fmt(def.income), extra)
 			else
@@ -597,7 +597,9 @@ local function addDragCell(gx: number, gz: number)
 	p.Material = Enum.Material.Neon
 	p.Size = Vector3.new(cs - 0.4, 0.5, cs - 0.4)
 	p.Position = Vector3.new((gx + 0.5) * cs, 0.5, (gz + 0.5) * cs)
-	local free = lookup(gx, gz) == nil and owns(Config.ParcelOfCell(gx), Config.ParcelOfCell(gz)) and Landschap.Past(selected, gx, gz)
+	-- Een andere soort weg mag je overbouwen (die wordt dan vervangen)
+	local here = lookup(gx, gz)
+	local free = (here == nil or (here.def.isRoad and here.def ~= selected)) and owns(Config.ParcelOfCell(gx), Config.ParcelOfCell(gz)) and Landschap.Past(selected, gx, gz)
 	local brug = Landschap.Soort(gx, gz) == "water"
 	dragCost += Landschap.Kosten(selected, gx, gz)
 	-- Groen = weg, blauw = brug over water, rood = kan niet
@@ -892,7 +894,7 @@ UserInputService.InputEnded:Connect(function(input, processed)
 		local cells = dragCells
 		clearDrag()
 		if #cells > 0 then
-			local ok, msg = remotes:WaitForChild("PlaceRoads"):InvokeServer(cells)
+			local ok, msg = remotes:WaitForChild("PlaceRoads"):InvokeServer(cells, selected and selected.id)
 			if msg then
 				showToast(msg, ok)
 			end

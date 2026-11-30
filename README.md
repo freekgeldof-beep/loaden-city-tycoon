@@ -8,6 +8,8 @@ Begin met een klein perceel en bouw het uit tot een metropool.
 - Kies een gebouw onderin, beweeg de muis over je land en klik om te bouwen. `Q` of `X` annuleert.
 - De voordeur komt vanzelf aan de kant van de weg. Wil je zelf kiezen, druk dan op `R` of de knop "Draai" (auto, ↑, →, ↓, ←). Het gele pijltje bij het spookblok laat zien waar de deur komt.
 - **Wegen**: elk gebouw moet aan een weg liggen, anders verdient het niets. Sleep met de linkermuisknop om een weg te bouwen. Kort rechts klikken haalt de laatst gebouwde weg weer weg, met al je geld terug.
+  - Soorten wegen: Zandpad (goedkoop), Straat (stoep, zebrapaden en een werkend stoplicht bij kruispunten: auto's stoppen bij rood), Dorpsstraat (rode klinkers), Laan met bomen (woning ernaast +10%, rotonde op een kruising) en Snelweg (winkels, eten, industrie en kantoren tot 2 vakjes +15%, huizen ernaast −15%).
+  - Sleep je een andere soort weg over een bestaande weg, dan wordt die vervangen en krijg je het geld van de oude weg terug.
 - Elk gebouw levert elke seconde munten op. Een duurder gebouw levert altijd meer op. Huizen en flats brengen inwoners.
 - **Stroom**: gebouwen met genoeg stroom verdienen +50%. Bouw windmolens en centrales (tab Energie).
 - Met meer inwoners stijgt je stad: Gehucht, Dorp, Stad, Grote stad, Metropool. Elk niveau ontgrendelt nieuwe gebouwen (1000 verschillende gebouwen: 40 soorten in 25 uitvoeringen, in 7 categorieën).

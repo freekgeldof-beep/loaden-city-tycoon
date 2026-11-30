@@ -182,21 +182,37 @@ local function extra(def)
 	end
 end
 
-extra({
-	id = "Road",
-	arch = "Road",
-	variant = 0,
-	name = "Weg",
-	cat = Config.CatRoads,
-	cells = { 1, 1 },
-	height = 0.4,
-	cost = 10,
-	income = 0,
-	pop = 0,
-	tier = 1,
-	color = rgb({ 70, 70, 78 }),
-	isRoad = true,
-})
+-- Soorten wegen. Ze sluiten allemaal op elkaar aan; alleen het uiterlijk en de buren-bonus verschillen.
+-- De gewone straat houdt id "Road", zodat oude opgeslagen steden blijven werken.
+-- { id, naam, kosten, niveau, stijl, uitleg }
+local ROADS = {
+	{ "Road_Zand", "Zandpad", 4, 1, "zand", "Goedkoop, zonder stoep" },
+	{ "Road", "Straat", 10, 1, "straat", "Stoep, zebrapad, stoplicht" },
+	{ "Road_Klinker", "Dorpsstraat", 15, 1, "klinker", "Rode klinkers, gezellig" },
+	{ "Road_Laan", "Laan met bomen", 30, 2, "laan", "Woning ernaast +10%, rotonde" },
+	{ "Road_Snelweg", "Snelweg", 45, 3, "snelweg", "Winkels/kantoor +15%, huizen -15%" },
+}
+for _, r in ROADS do
+	local id, name, cost, tier, stijl, desc = table.unpack(r)
+	extra({
+		id = id,
+		arch = id,
+		variant = 0,
+		name = name,
+		desc = desc,
+		cat = Config.CatRoads,
+		cells = { 1, 1 },
+		height = 0.4,
+		cost = cost,
+		income = 0,
+		pop = 0,
+		tier = tier,
+		color = rgb({ 70, 70, 78 }),
+		isRoad = true,
+		roadStyle = stijl,
+		roadRange = stijl == "snelweg" and 2 or 1, -- tot hoever een nieuwe weg buren beinvloedt
+	})
+end
 
 -- { key, naam, cellen, hoogte, kosten, stroom, niveau, kleur }
 local PLANTS = {
@@ -260,6 +276,23 @@ function Config.HasRoad(def, gx: number, gz: number, isRoad): boolean
 	return false
 end
 
+-- Stoplichten ------------------------------------------------------------------------
+-- Alle stoplichten volgen dezelfde klok (servertijd), elk kruispunt met een eigen verschuiving.
+-- Eerst groen voor verkeer langs X (oost-west), dan voor verkeer langs Z (noord-zuid).
+Config.StoplichtCyclus = 16
+function Config.Stoplicht(t: number, gx: number, gz: number, as: string): string
+	local f = (t + (gx * 7 + gz * 13) % Config.StoplichtCyclus) % Config.StoplichtCyclus
+	if as == "z" then
+		f = (f + Config.StoplichtCyclus / 2) % Config.StoplichtCyclus
+	end
+	if f < 6 then
+		return "groen"
+	elseif f < 7.5 then
+		return "oranje"
+	end
+	return "rood"
+end
+
 -- Vermenigvuldiger voor gebouwen die stroom gebruiken: 1,5 bij genoeg stroom,
 -- minder als er te weinig is (bij helemaal geen stroom 1, dus nooit minder dan normaal).
 function Config.StroomFactor(supply: number, demand: number): number
@@ -288,6 +321,10 @@ Config.NeighborRules = {
 	{ naam = "Uitgaan", van = { cat = { [5] = true } }, voor = WONEN, bonus = 0.15, afstand = 4, voorziening = true },
 	{ naam = "Winkels", van = { cat = { [2] = true, [3] = true } }, voor = WONEN, bonus = 0.15, afstand = 3, voorziening = true },
 	{ naam = "Vieze lucht", van = { arch = { Coal = true } }, voor = WONEN, bonus = -0.3, afstand = 3 },
+	-- Soorten wegen
+	{ naam = "Mooie laan", van = { arch = { Road_Laan = true } }, voor = WONEN, bonus = 0.1, afstand = 1 },
+	{ naam = "Lawaai snelweg", van = { arch = { Road_Snelweg = true } }, voor = WONEN, bonus = -0.15, afstand = 1 },
+	{ naam = "Snelweg dichtbij", van = { arch = { Road_Snelweg = true } }, voor = { cat = { [2] = true, [3] = true, [6] = true, [7] = true } }, bonus = 0.15, afstand = 2 },
 }
 
 Config.NeighborMaxRange = 0
