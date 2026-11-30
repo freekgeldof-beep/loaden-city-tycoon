@@ -150,6 +150,29 @@ end
 
 -- Treinen ----------------------------------------------------------------------------------
 
+-- Staat er een auto of bus vlak voor de trein (bijvoorbeeld nog op de overweg)?
+local verkeerMap: Instance? = nil
+local function voertuigOp(pos: Vector3): boolean
+	local p = Vector3.new(pos.X, 0, pos.Z)
+	for _, cf in Vervoer.Bussen do
+		local d = cf:PointToObjectSpace(Vector3.new(p.X, cf.Position.Y, p.Z))
+		if math.abs(d.X) < 2.6 and math.abs(d.Z) < 5.5 then
+			return true
+		end
+	end
+	verkeerMap = verkeerMap and verkeerMap.Parent and verkeerMap or workspace:FindFirstChild("Verkeer")
+	if verkeerMap then
+		for _, q in verkeerMap:GetChildren() do
+			if q.Name == "Romp" and q:IsA("BasePart") and q.Transparency < 0.9 then
+				if (Vector3.new(q.Position.X, 0, q.Position.Z) - p).Magnitude < 3.5 then
+					return true
+				end
+			end
+		end
+	end
+	return false
+end
+
 -- Spoorvakjes direct naast een station (daar stopt de trein)
 local function stationVakjes(d): { [string]: boolean }
 	local stops = {}
@@ -440,11 +463,19 @@ local function treinStap(tr, dt: number)
 				afstand, eind = math.max(0, de), true
 			end
 		end
-		-- Iemand op het spoor? Dan remt de trein (en toetert hij in gedachten).
-		local voorS = tr.dir > 0 and tr.sBack + span + 2.5 or tr.sBack - 2.5
-		local blok = spelerOp(puntOp(pad, voorS) + Vector3.new(0, 2, 0), 3)
+		-- Iemand op het spoor? Dan remt de trein op tijd (hoe harder hij rijdt, hoe verder hij kijkt).
+		local neus = tr.dir > 0 and tr.sBack + span or tr.sBack
+		local kijk = 3 + tr.v * tr.v / (2 * 30)
+		local blok = false
+		for a = 0.5, kijk, 1.5 do
+			local p = puntOp(pad, neus + tr.dir * a) + Vector3.new(0, 2, 0)
+			if spelerOp(p, 2.2) or voertuigOp(p) then
+				blok = true
+				break
+			end
+		end
 		if blok then
-			tr.v = math.max(0, tr.v - 25 * dt)
+			tr.v = math.max(0, tr.v - 30 * dt)
 		else
 			local vmax = math.sqrt(2 * TREIN_REM * math.max(0, afstand)) + 0.6
 			tr.v = math.min(tr.v + TREIN_OP * dt, TREIN_V, vmax)
@@ -495,7 +526,8 @@ end
 
 -- Is de overweg op afstand s bezet door deze trein (met wat marge ervoor en erachter)?
 local function overwegDicht(tr, s: number): boolean
-	local a, b = tr.sBack - 14, tr.sBack + tr.span + 14
+	-- Ruim op tijd dicht (zo'n 2 seconden voor de trein er is), zodat auto's er niet meer op rijden
+	local a, b = tr.sBack - 30, tr.sBack + tr.span + 30
 	if tr.pad.ring then
 		local L = tr.pad.L
 		local rel = (s - a) % L
@@ -706,7 +738,6 @@ local function groenVoor(d, c: Vector3, dir: Vector3): boolean
 	return Config.Stoplicht(workspace:GetServerTimeNow(), math.floor(c.X + 0.5), math.floor(c.Z + 0.5), as) == "groen"
 end
 
-local verkeerMap: Instance? = nil
 local function voertuigVoor(stad, bus, cf: CFrame): boolean
 	local voor = cf.Position + cf.LookVector * 6
 	for _, b in stad.bussen do
