@@ -29,6 +29,9 @@ Begin met een klein perceel en bouw het uit tot een metropool.
 - **Landschap**: elke stad ligt in een eigen dal met heuvels eromheen, een rivier en een meertje met strand. Op land en strand kun je bouwen. Land met heuvels kun je niet kopen.
 - **Bruggen**: een weg over water wordt vanzelf een brug (50 munten per stuk in plaats van 10). Tijdens het slepen is een brugstuk blauw.
 - **Verkeer**: er rijden auto's over je wegen: hatchbacks, sedans, SUV's, sportauto's, busjes, taxi's, ijscowagens en pizzabusjes. Ongeveer één auto per 3 stukken weg (maximaal 30). Ga voor een auto staan en vraag of je mag rijden, of stap in een geparkeerde auto (E). Springen = uitstappen.
+- **Vissen**: bij het meer in je dal staat een visplek met een steiger. Pak een hengel uit het rek, klik op het water om te werpen en klik als je "!" ziet. Houd dan de muis (of spatie) ingedrukt om de vis in je net te houden. Er zijn 14 vissen, van Bliek tot Koning Snoeshaan; de Lichtvis bijt alleen 's nachts. Verkoop je emmer (max 20 vissen) bij visboer Bert. Aas en de Gouden Hengel geven meer kans op zeldzame vissen. Alles wat je vangt komt in je Visboek.
+- **Uitjes**: een ziplijn van de toren op de heuvel naar het meer (plons!), 15 gouden sterren per dal om te zoeken (+100 als je ze allemaal hebt), en eten en drinken uit de winkels dat je even sneller of hoger laat springen. Met de ballon zweef je.
+- **Naar binnen**: deuren gaan open als je ervoor staat. Loop erdoor of druk `F` om naar binnen te gaan. Elk soort gebouw heeft een eigen kamer met meubels: je kunt zitten, tv kijken, een film zien in de bioscoop, piano spelen, darten en in winkels eten kopen. Loop door de deur of druk op "Naar buiten" om weer buiten te komen.
 - Je loopt vrij rond in de wereld en ziet de steden van andere spelers.
 - Voortgang wordt automatisch opgeslagen (DataStore).
 

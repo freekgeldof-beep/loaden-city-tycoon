@@ -11,6 +11,8 @@ local Landschap = require(ReplicatedStorage.Shared.Landschap)
 local Autos = require(ReplicatedStorage.Shared.Autos)
 -- Vervoer: spoor, treinstation, bushaltes en parkeerplaatsen (voegt ook het tabblad "Vervoer" toe)
 local Vervoer = require(ReplicatedStorage.Shared.Vervoer)
+require(ReplicatedStorage.Shared:WaitForChild("Uitjes")) -- reserveert de vakjes onder de visplek
+local Pret = require(script.Parent:WaitForChild("Pret")) -- vissen, ziplijn, sterren, winkelen
 -- In een niet-gepubliceerde place geeft GetDataStore een fout; dan spelen we zonder opslaan.
 local storeOk, store = pcall(function()
 	return DataStoreService:GetDataStore("LoadenCityTycoonV2")
@@ -111,6 +113,7 @@ local function maakTegel(i: number, j: number)
 	if not ok then
 		warn("Landschap maken mislukt:", err)
 	end
+	Pret.Dal(i, j, landFolder) -- visplek en ziplijn
 	tegels[k] = "klaar"
 end
 
@@ -1692,6 +1695,22 @@ task.spawn(function()
 		end
 	end
 end)
+
+-- Uitjes (vissen, sterren, winkelen) mogen munten geven en vragen
+Pret.Start({
+	munten = function(player: Player, plus: number): boolean
+		local s = states[player]
+		if not s then
+			return false
+		end
+		if plus < 0 and s.coins < -plus then
+			return false
+		end
+		s.coins += plus
+		push(player, s)
+		return true
+	end,
+})
 
 -- Levenscyclus ------------------------------------------------------------------------
 Players.PlayerAdded:Connect(setup)
