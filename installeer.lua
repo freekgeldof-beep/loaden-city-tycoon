@@ -4468,6 +4468,12 @@ undoRoadsFn.OnServerInvoke = function(player)
 				removeRec(s, rec, true)
 				refund += Landschap.Kosten(rec.def, rec.gx, rec.gz)
 				removed += 1
+				if rec.vervangen then
+					-- Deze weg verving een andere soort: die oude weg komt terug,
+					-- en het geld dat je daarvoor terugkreeg gaat er weer af.
+					addBuilding(s, rec.vervangen, rec.gx, rec.gz, true)
+					refund -= Landschap.Kosten(rec.vervangen, rec.gx, rec.gz)
+				end
 				x0, z0 = math.min(x0, rec.gx), math.min(z0, rec.gz)
 				x1, z1 = math.max(x1, rec.gx), math.max(z1, rec.gz)
 			end
@@ -4531,25 +4537,36 @@ roadsFn.OnServerInvoke = function(player, cells, roadId)
 		if type(cell) == "table" and isInt(cell[1]) and isInt(cell[2]) then
 			local gx, gz = cell[1], cell[2]
 			local cost = Landschap.Kosten(def, gx, gz)
-			if s.coins < cost then
+			-- Ligt er al een andere soort weg? Dan vervangen we die: je betaalt alleen het verschil.
+			-- (Die plek is al van jou en ligt goed, dus de nieuwe weg past daar altijd.)
+			local old = s.occ[key(gx, gz)]
+			local oldDef = old and old.def.isRoad and old.def ~= def and old.def or nil
+			local oldCost = oldDef and Landschap.Kosten(oldDef, gx, gz) or 0
+			if s.coins + oldCost < cost then
 				why = "Te weinig munten"
 				break
 			end
-			-- Ligt er al een andere soort weg? Dan vervangen we die (oude weg: geld terug).
-			local old = s.occ[key(gx, gz)]
-			if old and old.def.isRoad and old.def ~= def then
-				s.coins += Landschap.Kosten(old.def, old.gx, old.gz)
+			if oldDef then
+				s.coins += oldCost
 				removeRec(s, old, true)
 				replaced += 1
 			end
 			local fits, reason = footprintOk(s, def, gx, gz)
+			if not fits and oldDef then
+				-- Toch niet gelukt: oude weg terugzetten en het geld weer afhalen
+				addBuilding(s, oldDef, gx, gz, true)
+				s.coins -= oldCost
+				replaced -= 1
+			end
 			if fits then
 				s.coins -= cost
-				spent += cost
+				spent += cost - oldCost -- bij vervangen alleen het verschil
 				if cost ~= def.cost then
 					bridges += 1
 				end
-				table.insert(placedRecs, addBuilding(s, def, gx, gz, true))
+				local nieuw = addBuilding(s, def, gx, gz, true)
+				nieuw.vervangen = oldDef -- zodat rechts klikken de oude weg terugzet
+				table.insert(placedRecs, nieuw)
 				table.insert(placedCells, { gx, gz })
 				placed += 1
 			else
