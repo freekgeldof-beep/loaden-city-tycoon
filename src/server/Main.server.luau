@@ -32,6 +32,10 @@ local buyFn = Instance.new("RemoteFunction")
 buyFn.Name = "Buy"
 buyFn.Parent = remotes
 
+local roadsFn = Instance.new("RemoteFunction")
+roadsFn.Name = "PlaceRoads"
+roadsFn.Parent = remotes
+
 local demolishFn = Instance.new("RemoteFunction")
 demolishFn.Name = "Demolish"
 demolishFn.Parent = remotes
@@ -98,6 +102,9 @@ type State = {
 	loaded: boolean,
 	notice: string?,
 	noticeUntil: number,
+	stroom: number, -- gemaakte stroom
+	stroomNodig: number, -- gebruikte stroom
+	noRoad: number, -- gebouwen zonder weg
 }
 
 local states: { [Player]: State } = {}
@@ -142,6 +149,9 @@ local function push(player: Player, s: State)
 		parcelCount = s.parcelCount,
 		parcelCost = Config.ParcelCost(s.parcelCount),
 		notice = os.clock() < s.noticeUntil and s.notice or nil,
+		stroom = s.stroom,
+		stroomNodig = s.stroomNodig,
+		noRoad = s.noRoad,
 	})
 end
 
@@ -390,20 +400,181 @@ local function buildModel(s: State, def, gx: number, gz: number)
 	end
 end
 
+-- Wegen en centrales ---------------------------------------------------------------
+local function isRoadAt(s: State, x: number, z: number): boolean
+	local rec = s.occ[key(x, z)]
+	return rec ~= nil and rec.def.isRoad == true
+end
+
+local DIRS = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } }
+local ASFALT = rgb(70, 70, 78)
+local STOEP = rgb(200, 200, 195)
+
+-- Een weg ziet er anders uit afhankelijk van de wegen ernaast:
+-- witte streepjes naar elke aansluitende weg, een stoep aan de andere kanten.
+local function drawRoad(s: State, rec)
+	local model = rec.model
+	model:ClearAllChildren()
+	local cs = Config.CellSize
+	local c = Vector3.new((rec.gx + 0.5) * cs, 0, (rec.gz + 0.5) * cs)
+	local prev = s.cur
+	s.cur = model
+	add(s, "Asfalt", Vector3.new(cs, 0.4, cs), c + Vector3.new(0, 0.4, 0), ASFALT, Enum.Material.Asphalt)
+	local links = 0
+	for _, dir in DIRS do
+		local dx, dz = dir[1], dir[2]
+		if isRoadAt(s, rec.gx + dx, rec.gz + dz) then
+			links += 1
+			local size = dx ~= 0 and Vector3.new(2.2, 0.1, 0.4) or Vector3.new(0.4, 0.1, 2.2)
+			add(s, "Streep", size, c + Vector3.new(dx * 2.4, 0.65, dz * 2.4), rgb(250, 250, 250))
+		else
+			local size = dx ~= 0 and Vector3.new(1.2, 0.3, cs) or Vector3.new(cs, 0.3, 1.2)
+			add(s, "Stoep", size, c + Vector3.new(dx * (cs / 2 - 0.6), 0.75, dz * (cs / 2 - 0.6)), STOEP, Enum.Material.Concrete)
+		end
+	end
+	if links >= 3 then
+		-- Kruispunt: geen streep in het midden, wel een zebrapad-gevoel met een lichte tegel
+		add(s, "Kruispunt", Vector3.new(2, 0.1, 2), c + Vector3.new(0, 0.65, 0), rgb(110, 110, 118))
+	elseif links > 0 then
+		add(s, "Streep", Vector3.new(0.4, 0.1, 0.4), c + Vector3.new(0, 0.65, 0), rgb(250, 250, 250))
+	end
+	s.cur = prev
+end
+
+-- Na bouwen of slopen van een weg: deze weg en de wegen ernaast opnieuw tekenen.
+local function redrawRoadsAround(s: State, gx: number, gz: number)
+	for _, dir in { { 0, 0 }, table.unpack(DIRS) } do
+		local rec = s.occ[key(gx + dir[1], gz + dir[2])]
+		if rec and rec.def.isRoad then
+			drawRoad(s, rec)
+		end
+	end
+end
+
+-- Centrales en wegen hebben een eigen model (los van de gewone gebouwen).
+local function buildInfra(s: State, def, gx: number, gz: number)
+	local cs = Config.CellSize
+	local w, d, h = def.cells[1] * cs - 0.6, def.cells[2] * cs - 0.6, def.height
+	local c = Vector3.new((gx + def.cells[1] / 2) * cs, 0.2, (gz + def.cells[2] / 2) * cs)
+	local function P(name, sx, sy, sz, x, y, z, color, material, shape): Part
+		return add(s, name, Vector3.new(sx, sy, sz), c + Vector3.new(x, y, z), color, material, shape)
+	end
+	local function upright(part: Part)
+		part.Orientation = Vector3.new(0, 0, 90)
+	end
+	local id = def.arch
+	if id == "Windmill" then
+		P("Voet", 3, 0.6, 3, 0, 0.3, 0, rgb(170, 170, 175), Enum.Material.Concrete)
+		upright(P("Mast", h, 1.4, 1.4, 0, h / 2, 0, def.color, nil, Enum.PartType.Cylinder))
+		P("Gondel", 1.8, 1.6, 3, 0, h + 0.5, 0, def.color)
+		local hub = c + Vector3.new(0, h + 0.5, -1.8)
+		P("Naaf", 1, 1, 1, 0, h + 0.5, -1.8, rgb(220, 60, 60), nil, Enum.PartType.Ball)
+		for i = 0, 2 do
+			local blade = P("Wiek", 0.5, 7, 0.2, 0, 0, 0, def.color)
+			blade.CFrame = CFrame.new(hub) * CFrame.Angles(0, 0, math.rad(i * 120 + 15)) * CFrame.new(0, 3.6, 0)
+		end
+	elseif id == "Solar" then
+		P("Grond", w, 0.3, d, 0, 0.15, 0, rgb(150, 160, 150), Enum.Material.Concrete)
+		for row = -1, 1 do
+			local panel = P("Paneel", w - 2, 0.3, 3.2, 0, 1.6, row * 4.6, def.color, Enum.Material.Glass)
+			panel.CFrame = panel.CFrame * CFrame.Angles(math.rad(-25), 0, 0)
+			P("Poot", 0.3, 1.2, 0.3, -w / 2 + 2, 0.6, row * 4.6, rgb(160, 160, 165))
+			P("Poot", 0.3, 1.2, 0.3, w / 2 - 2, 0.6, row * 4.6, rgb(160, 160, 165))
+		end
+	elseif id == "Coal" then
+		P("Hal", w * 0.65, h, d, -w * 0.15, h / 2, 0, def.color, Enum.Material.Brick)
+		P("Dak", w * 0.65 + 1, 0.8, d + 1, -w * 0.15, h + 0.4, 0, rgb(80, 75, 70))
+		for _, dz in { -d / 4, d / 4 } do
+			upright(P("Schoorsteen", h + 18, 3, 3, w * 0.3, (h + 18) / 2, dz, rgb(170, 160, 150), Enum.Material.Concrete, Enum.PartType.Cylinder))
+			upright(P("Rand", 1, 3.4, 3.4, w * 0.3, h + 17, dz, rgb(200, 60, 50), nil, Enum.PartType.Cylinder))
+		end
+		P("Kolen", 5, 5, 5, w * 0.3, 1, -d / 2 + 2, rgb(30, 30, 32), Enum.Material.Slate, Enum.PartType.Ball)
+		P("Bord", 6, 2, 0.4, -w * 0.15, h - 2, -d / 2 - 0.2, rgb(255, 210, 60), Enum.Material.Neon)
+	elseif id == "Gas" then
+		P("Hal", w, h * 0.6, d * 0.45, 0, h * 0.3, -d * 0.25, def.color, Enum.Material.Concrete)
+		for _, dx in { -w / 4, w / 4 } do
+			upright(P("Tank", 10, 8, 8, dx, 5.2, d * 0.22, rgb(240, 240, 235), nil, Enum.PartType.Cylinder))
+			P("Koepel", 8, 8, 8, dx, 10.2, d * 0.22, rgb(240, 240, 235), nil, Enum.PartType.Ball)
+		end
+		upright(P("Schoorsteen", h + 10, 2.4, 2.4, w / 2 - 2, (h + 10) / 2, -d / 2 + 2, rgb(190, 190, 195), nil, Enum.PartType.Cylinder))
+		P("Streep", w + 0.2, 1.2, d * 0.45 + 0.2, 0, h * 0.45, -d * 0.25, rgb(60, 140, 220))
+	elseif id == "Fusion" then
+		P("Voet", w, 3, d, 0, 1.5, 0, rgb(225, 230, 240), Enum.Material.Concrete)
+		P("Koepel", w * 0.7, w * 0.7, w * 0.7, 0, 3 + w * 0.2, 0, rgb(235, 240, 250), nil, Enum.PartType.Ball)
+		local ring = P("Ring", 1.5, w * 0.95, w * 0.95, 0, 3 + w * 0.2, 0, def.color, Enum.Material.Neon, Enum.PartType.Cylinder)
+		ring.Orientation = Vector3.new(0, 0, 90)
+		ring.Transparency = 0.3
+		P("Kern", 4, 4, 4, 0, 3 + w * 0.55, 0, def.color, Enum.Material.Neon, Enum.PartType.Ball)
+	end
+end
+
+-- Bordje "Geen weg!" boven een gebouw dat niet aan een weg ligt.
+local function setNoRoadSign(rec, show: boolean)
+	local sign = rec.model:FindFirstChild("GeenWeg")
+	if show and not sign then
+		local base = rec.model:FindFirstChildWhichIsA("BasePart")
+		if not base then
+			return
+		end
+		sign = Instance.new("BillboardGui")
+		sign.Name = "GeenWeg"
+		sign.Adornee = base
+		sign.Size = UDim2.fromOffset(120, 34)
+		sign.StudsOffsetWorldSpace = Vector3.new(0, rec.def.height / 2 + 4, 0)
+		sign.MaxDistance = 250
+		local l = Instance.new("TextLabel")
+		l.Size = UDim2.fromScale(1, 1)
+		l.BackgroundColor3 = Color3.fromRGB(230, 60, 50)
+		l.TextColor3 = Color3.new(1, 1, 1)
+		l.Font = Enum.Font.FredokaOne
+		l.TextScaled = true
+		l.Text = "🚧 Geen weg!"
+		l.Parent = sign
+		Instance.new("UICorner", l).CornerRadius = UDim.new(0, 8)
+		sign.Parent = rec.model
+	elseif not show and sign then
+		sign:Destroy()
+	end
+end
+
 -- Buren-bonus ---------------------------------------------------------------------
 local function updateRec(s: State, rec)
+	if rec.def.isRoad then
+		rec.base, rec.income, rec.connected = 0, 0, true
+		return
+	end
+	rec.connected = Config.HasRoad(rec.def, rec.gx, rec.gz, function(x, z)
+		return isRoadAt(s, x, z)
+	end)
+	setNoRoadSign(rec, not rec.connected)
 	local mult = Config.NeighborEffects(rec.def, rec.gx, rec.gz, function(x, z)
 		return s.occ[key(x, z)]
 	end)
-	rec.income = Config.BonusIncome(rec.def.income, mult)
+	-- Zonder weg komt er niemand: dan verdient het gebouw niets.
+	rec.base = rec.connected and Config.BonusIncome(rec.def.income, mult) or 0
 	rec.model:SetAttribute("Bonus", mult)
+	rec.model:SetAttribute("Weg", rec.connected)
 end
 
+-- Telt stroom en inkomen van de hele stad op.
 local function sumIncome(s: State)
+	local supply, demand, noRoad = Config.BaseStroom, 0, 0
+	for _, rec in s.list do
+		if rec.connected then
+			supply += rec.def.power
+			demand += rec.def.use
+		elseif not rec.def.isRoad then
+			noRoad += 1
+		end
+	end
+	local factor = Config.StroomFactor(supply, demand)
 	local total = 0
 	for _, rec in s.list do
+		local base = rec.base or 0
+		rec.income = rec.def.use > 0 and math.floor(base * factor * 10 + 0.5) / 10 or base
 		total += rec.income
 	end
+	s.stroom, s.stroomNodig, s.noRoad = supply, demand, noRoad
 	s.income = math.floor(total * 10 + 0.5) / 10
 end
 
@@ -416,8 +587,9 @@ local function recalc(s: State)
 end
 
 -- Alleen de gebouwen rond een plek opnieuw uitrekenen (na bouwen of slopen).
-local function recalcNear(s: State, def, gx: number, gz: number)
-	local r = Config.NeighborMaxRange
+-- Een weg verandert alleen iets voor gebouwen er direct naast, dus dan is range 1 genoeg.
+local function recalcNear(s: State, def, gx: number, gz: number, range: number?)
+	local r = range or (def.isRoad and 1 or Config.NeighborMaxRange)
 	local done = {}
 	for x = gx - r, gx + def.cells[1] - 1 + r do
 		for z = gz - r, gz + def.cells[2] - 1 + r do
@@ -440,10 +612,14 @@ local function addBuilding(s: State, def, gx: number, gz: number, skipRecalc: bo
 	model:SetAttribute("GZ", gz)
 	model.Parent = s.folder
 	s.cur = model
-	buildModel(s, def, gx, gz)
+	if def.cat == Config.CatPower then
+		buildInfra(s, def, gx, gz)
+	elseif not def.isRoad then
+		buildModel(s, def, gx, gz)
+	end
 	s.cur = s.folder
 
-	local rec = { id = def.id, gx = gx, gz = gz, def = def, model = model, income = def.income }
+	local rec = { id = def.id, gx = gx, gz = gz, def = def, model = model, income = 0, base = 0, connected = false }
 	for x = gx, gx + def.cells[1] - 1 do
 		for z = gz, gz + def.cells[2] - 1 do
 			s.occ[key(x, z)] = rec
@@ -451,6 +627,9 @@ local function addBuilding(s: State, def, gx: number, gz: number, skipRecalc: bo
 	end
 	s.pop += def.pop
 	table.insert(s.list, rec)
+	if def.isRoad then
+		redrawRoadsAround(s, gx, gz)
+	end
 	if not skipRecalc then
 		recalcNear(s, def, gx, gz)
 	end
@@ -542,6 +721,9 @@ local function setup(player: Player)
 		loaded = false,
 		notice = nil,
 		noticeUntil = 0,
+		stroom = Config.BaseStroom,
+		stroomNodig = 0,
+		noRoad = 0,
 	}
 	states[player] = s
 
@@ -595,7 +777,15 @@ local function setup(player: Player)
 		end
 		usedSlots[slot] = true
 		s.slot = slot
-		claimParcel(player, s, slotParcel(slot))
+		local px, pz = slotParcel(slot)
+		claimParcel(player, s, px, pz)
+		-- Gratis startweg dwars over je eerste stuk land
+		local roadDef = Config.ById.Road
+		local rz = pz * Config.ParcelCells + Config.ParcelCells // 2
+		for i = 0, Config.ParcelCells - 1 do
+			addBuilding(s, roadDef, px * Config.ParcelCells + i, rz, true)
+		end
+		recalc(s)
 	end
 
 	for _, part in s.parcels do
@@ -622,6 +812,9 @@ local function setup(player: Player)
 			notice(s, "Sommige gebouwen pasten niet meer. Je kreeg " .. refund .. " munten terug.")
 		end
 		recalc(s)
+		if s.noRoad > 0 and refund == 0 then
+			notice(s, s.noRoad .. " gebouwen liggen niet aan een weg. Leg er een weg naast!")
+		end
 	end
 	s.loaded = ok -- bij een DataStore-fout niet overschrijven
 
@@ -672,9 +865,17 @@ placeFn.OnServerInvoke = function(player, id, worldPos)
 	if not fits then
 		return false, why
 	end
+	if not Config.HasRoad(def, gx, gz, function(x, z)
+		return isRoadAt(s, x, z)
+	end) then
+		return false, "Bouw eerst een weg ernaast"
+	end
 	s.coins -= def.cost
 	local rec = addBuilding(s, def, gx, gz)
 	push(player, s)
+	if def.isRoad then
+		return true, "Weg aangelegd"
+	end
 	local mult = rec.model:GetAttribute("Bonus") or 1
 	local pct = math.floor((mult - 1) * 100 + 0.5)
 	if pct > 0 then
@@ -709,9 +910,61 @@ demolishFn.OnServerInvoke = function(player, worldPos)
 	s.coins += refund
 	rec.model:Destroy()
 	table.remove(s.list, table.find(s.list, rec))
+	if def.isRoad then
+		redrawRoadsAround(s, rec.gx, rec.gz)
+	end
 	recalcNear(s, def, rec.gx, rec.gz)
 	push(player, s)
 	return true, def.name .. " gesloopt (+" .. refund .. ")"
+end
+
+-- Een hele weg in een keer: de client stuurt de lijst met vakjes die je hebt gesleept.
+roadsFn.OnServerInvoke = function(player, cells)
+	local s = states[player]
+	if not s or type(cells) ~= "table" then
+		return false, "Ongeldig verzoek"
+	end
+	if throttled(s) then
+		return false, "Rustig aan"
+	end
+	local def = Config.ById.Road
+	local placed, why = 0, nil
+	local placedCells = {}
+	for i, cell in ipairs(cells) do
+		if i > 200 then
+			break
+		end
+		if type(cell) == "table" and isInt(cell[1]) and isInt(cell[2]) then
+			local gx, gz = cell[1], cell[2]
+			if s.coins < def.cost then
+				why = "Te weinig munten"
+				break
+			end
+			local fits, reason = footprintOk(s, def, gx, gz)
+			if fits then
+				s.coins -= def.cost
+				addBuilding(s, def, gx, gz, true)
+				table.insert(placedCells, { gx, gz })
+				placed += 1
+			else
+				why = why or reason
+			end
+		end
+	end
+	if placed > 0 then
+		-- Een keer opnieuw rekenen voor het hele gebied rond de nieuwe weg
+		local x0, z0, x1, z1 = math.huge, math.huge, -math.huge, -math.huge
+		for _, c in placedCells do
+			x0, z0 = math.min(x0, c[1]), math.min(z0, c[2])
+			x1, z1 = math.max(x1, c[1]), math.max(z1, c[2])
+		end
+		recalcNear(s, { cells = { x1 - x0 + 1, z1 - z0 + 1 } }, x0, z0, 1)
+	end
+	push(player, s)
+	if placed == 0 then
+		return false, why or "Hier kan geen weg"
+	end
+	return true, placed .. " stukken weg aangelegd (-" .. placed * def.cost .. ")"
 end
 
 buyFn.OnServerInvoke = function(player, px, pz)

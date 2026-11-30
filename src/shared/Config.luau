@@ -23,7 +23,11 @@ Config.Tiers = {
 
 -- tier = vanaf welk stadsniveau het gebouw te koop is.
 -- cells = footprint in rastervakjes, height = hoogte in studs.
-Config.Categories = { "Wonen", "Winkels", "Eten", "Publiek", "Vrije tijd", "Industrie", "Kantoor" }
+Config.Categories = { "Wonen", "Winkels", "Eten", "Publiek", "Vrije tijd", "Industrie", "Kantoor", "Wegen", "Energie" }
+Config.CatRoads = 8
+Config.CatPower = 9
+-- Volgorde van de tabbladen in het bouwmenu: eerst wegen en stroom, dan de rest.
+Config.TabOrder = { 8, 9, 1, 2, 3, 4, 5, 6, 7 }
 
 -- 40 gebouwtypes x 25 uitvoeringen = 1000 gebouwen.
 -- { key, naam, categorie, cellen, hoogte, kosten, inkomen, inwoners, niveau, kleur, dak }
@@ -154,19 +158,129 @@ for a, row in ARCHETYPES do
 	end
 end
 
+-- Wegen en energie ----------------------------------------------------------------
+-- Net als in SimCity: elk gebouw moet aan een weg liggen, anders verdient het niets.
+-- Gebouwen gebruiken stroom (⚡). Centrales maken stroom. Is er te weinig stroom,
+-- dan verdienen alle gebouwen die stroom nodig hebben minder.
+Config.BaseStroom = 10 -- gratis stroom van het net, genoeg voor de eerste huisjes
+Config.MinStroomFactor = 0.3 -- zonder stroom verdient een gebouw nog 30%
+
+local function extra(def)
+	table.insert(Config.Buildings, def)
+	Config.ById[def.id] = def
+	if def.variant == 0 then
+		Config.ById[def.arch] = def
+	end
+end
+
+extra({
+	id = "Road",
+	arch = "Road",
+	variant = 0,
+	name = "Weg",
+	cat = Config.CatRoads,
+	cells = { 1, 1 },
+	height = 0.4,
+	cost = 10,
+	income = 0,
+	pop = 0,
+	tier = 1,
+	color = rgb({ 70, 70, 78 }),
+	isRoad = true,
+})
+
+-- { key, naam, cellen, hoogte, kosten, stroom, niveau, kleur }
+local PLANTS = {
+	{ "Windmill", "Windmolen", { 1, 1 }, 18, 80, 10, 1, { 245, 245, 245 } },
+	{ "Solar", "Zonnepark", { 2, 2 }, 1, 450, 70, 2, { 60, 80, 140 } },
+	{ "Coal", "Kolencentrale", { 3, 2 }, 12, 2500, 450, 3, { 120, 110, 105 } },
+	{ "Gas", "Gascentrale", { 3, 3 }, 14, 12000, 2500, 5, { 200, 200, 190 } },
+	{ "Fusion", "Fusiecentrale", { 4, 4 }, 20, 90000, 20000, 7, { 150, 220, 255 } },
+}
+for _, row in PLANTS do
+	local key, name, cells, height, cost, power, tier, color = table.unpack(row)
+	extra({
+		id = "E_" .. key,
+		arch = key,
+		variant = 0,
+		name = name,
+		cat = Config.CatPower,
+		cells = cells,
+		height = height,
+		cost = cost,
+		income = 0,
+		pop = 0,
+		tier = tier,
+		color = rgb(color),
+		power = power,
+	})
+end
+
+-- Stroomverbruik: groter en hoger niveau = meer stroom. Parkjes gebruiken niets.
+local NO_POWER = { Park = true }
+for _, def in Config.Buildings do
+	def.power = def.power or 0
+	if def.arch == "Factory" then
+		-- De Kerncentrale uit Industrie maakt nu ook stroom.
+		def.power = math.floor(300 * 1.13 ^ def.variant + 0.5)
+	end
+	if def.isRoad or def.power > 0 or NO_POWER[def.arch] then
+		def.use = 0
+	else
+		def.use = def.cells[1] * def.cells[2] * def.tier
+	end
+end
+
+-- Ligt er een weg direct naast dit gebouw (niet schuin)?
+-- isRoad(x, z) geeft true als op dat vakje een weg ligt.
+function Config.HasRoad(def, gx: number, gz: number, isRoad): boolean
+	if def.isRoad then
+		return true
+	end
+	local w, d = def.cells[1], def.cells[2]
+	for x = gx, gx + w - 1 do
+		if isRoad(x, gz - 1) or isRoad(x, gz + d) then
+			return true
+		end
+	end
+	for z = gz, gz + d - 1 do
+		if isRoad(gx - 1, z) or isRoad(gx + w, z) then
+			return true
+		end
+	end
+	return false
+end
+
+-- Hoeveel verdienen gebouwen nog bij deze hoeveelheid stroom?
+function Config.StroomFactor(supply: number, demand: number): number
+	if demand <= supply then
+		return 1
+	end
+	local r = supply / demand
+	return Config.MinStroomFactor + (1 - Config.MinStroomFactor) * r
+end
+
 -- Buren-bonus ---------------------------------------------------------------------
 -- Een gebouw verdient meer of minder afhankelijk van wat er naast staat.
 -- van = welk gebouw de bonus geeft, voor = welk gebouw de bonus krijgt.
 -- arch = gebouwsoort (key uit ARCHETYPES), cat = categorienummer, "alles" = elk gebouw.
 -- afstand = hoeveel vakjes tussen de gebouwen mag zitten (1 = ernaast, ook schuin).
 -- Elke regel telt maar één keer per gebouw, ook als er meer van zulke buren zijn.
+local GEBOUWEN = { cat = { [1] = true, [2] = true, [3] = true, [4] = true, [5] = true, [6] = true, [7] = true } }
+local WONEN = { cat = { [1] = true } }
 Config.NeighborRules = {
-	{ naam = "Parkje", van = { arch = { Park = true } }, voor = { cat = { [1] = true } }, bonus = 0.5, afstand = 1 },
+	{ naam = "Parkje", van = { arch = { Park = true } }, voor = WONEN, bonus = 0.5, afstand = 1 },
 	{ naam = "Veel klanten", van = { arch = { Apartment = true, Tower = true } }, voor = { arch = { Bakery = true, Cafe = true } }, bonus = 0.3, afstand = 1 },
-	{ naam = "Industrie", van = { cat = { [6] = true } }, voor = { cat = { [1] = true } }, bonus = -0.25, afstand = 1 },
-	{ naam = "Kerkje", van = { arch = { Church = true } }, voor = { cat = { [1] = true } }, bonus = 0.15, afstand = 2 },
-	{ naam = "Politie", van = { arch = { Police = true } }, voor = "alles", bonus = 0.2, afstand = 2 },
-	{ naam = "Brandweer", van = { arch = { Firestation = true } }, voor = "alles", bonus = 0.2, afstand = 2 },
+	{ naam = "Industrie", van = { cat = { [6] = true } }, voor = WONEN, bonus = -0.25, afstand = 1 },
+	{ naam = "Kerkje", van = { arch = { Church = true } }, voor = WONEN, bonus = 0.15, afstand = 2 },
+	-- Voorzieningen met een bereik (in vakjes; een stuk land is 6 vakjes breed)
+	{ naam = "Politie", van = { arch = { Police = true } }, voor = GEBOUWEN, bonus = 0.15, afstand = 6, voorziening = true },
+	{ naam = "Brandweer", van = { arch = { Firestation = true } }, voor = GEBOUWEN, bonus = 0.15, afstand = 6, voorziening = true },
+	{ naam = "Ziekenhuis", van = { arch = { Hospital = true } }, voor = WONEN, bonus = 0.15, afstand = 8, voorziening = true },
+	{ naam = "School", van = { arch = { School = true, Library = true } }, voor = WONEN, bonus = 0.15, afstand = 6, voorziening = true },
+	{ naam = "Uitgaan", van = { cat = { [5] = true } }, voor = WONEN, bonus = 0.1, afstand = 4, voorziening = true },
+	{ naam = "Winkels", van = { cat = { [2] = true, [3] = true } }, voor = WONEN, bonus = 0.1, afstand = 3, voorziening = true },
+	{ naam = "Vieze lucht", van = { arch = { Coal = true } }, voor = WONEN, bonus = -0.3, afstand = 3 },
 }
 
 Config.NeighborMaxRange = 0
@@ -218,6 +332,17 @@ function Config.NeighborEffects(def, gx: number, gz: number, lookup): (number, {
 		end
 	end
 	return math.max(0, 1 + sum), found
+end
+
+-- Hoe ver reikt deze voorziening (politie, school...)? 0 als het geen voorziening is.
+function Config.ServiceRange(def): (number, string?)
+	local best, name = 0, nil
+	for _, rule in Config.NeighborRules do
+		if rule.voorziening and matches(rule.van, def) and rule.afstand > best then
+			best, name = rule.afstand, rule.naam
+		end
+	end
+	return best, name
 end
 
 -- Welke bestaande gebouwen veranderen als je dit gebouw hier neerzet?
