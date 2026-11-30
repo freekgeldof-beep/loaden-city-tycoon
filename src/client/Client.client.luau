@@ -7,6 +7,7 @@ local UserInputService = game:GetService("UserInputService")
 
 local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
 local Gebouwen = require(ReplicatedStorage.Shared:WaitForChild("Gebouwen"))
+local Landschap = require(ReplicatedStorage.Shared:WaitForChild("Landschap"))
 Gebouwen.NachtLichten() -- 's nachts gaan de ramen branden
 local remotes = ReplicatedStorage:WaitForChild("CityRemotes")
 local parcels = workspace:WaitForChild("Parcels")
@@ -236,10 +237,12 @@ local dragFolder: Folder? = nil -- voorbeeld van de weg die je aan het slepen be
 local dragCells: { { number } } = {}
 local dragSeen: { [string]: boolean } = {}
 local dragging = false
+local dragCost = 0 -- wat de gesleepte weg kost (bruggen zijn duurder)
 
 local function clearDrag()
 	dragging = false
 	dragCells, dragSeen = {}, {}
+	dragCost = 0
 	lastPreview = ""
 	if dragFolder then
 		dragFolder:Destroy()
@@ -459,7 +462,7 @@ local function owns(px: number, pz: number): boolean
 end
 
 local function canBuy(px: number, pz: number): boolean
-	if parcelPart(px, pz) then
+	if parcelPart(px, pz) or not Landschap.LandOk(px, pz) then
 		return false
 	end
 	return owns(px + 1, pz) or owns(px - 1, pz) or owns(px, pz + 1) or owns(px, pz - 1)
@@ -583,8 +586,11 @@ local function addDragCell(gx: number, gz: number)
 	p.Material = Enum.Material.Neon
 	p.Size = Vector3.new(cs - 0.4, 0.5, cs - 0.4)
 	p.Position = Vector3.new((gx + 0.5) * cs, 0.5, (gz + 0.5) * cs)
-	local free = lookup(gx, gz) == nil and owns(Config.ParcelOfCell(gx), Config.ParcelOfCell(gz))
-	p.Color = free and Color3.fromRGB(80, 255, 120) or Color3.fromRGB(255, 80, 80)
+	local free = lookup(gx, gz) == nil and owns(Config.ParcelOfCell(gx), Config.ParcelOfCell(gz)) and Landschap.Past(selected, gx, gz)
+	local brug = Landschap.Soort(gx, gz) == "water"
+	dragCost += Landschap.Kosten(selected, gx, gz)
+	-- Groen = weg, blauw = brug over water, rood = kan niet
+	p.Color = not free and Color3.fromRGB(255, 80, 80) or (brug and Color3.fromRGB(80, 180, 255) or Color3.fromRGB(80, 255, 120))
 	p.Parent = dragFolder
 end
 
@@ -668,6 +674,17 @@ local function updatePreview(def, gx: number, gz: number)
 	getOcc()
 	lastPreview = k
 
+	local landOk, landWhy = Landschap.Past(def, gx, gz)
+	if not landOk then
+		infoLabel.Text = "🚧 " .. landWhy
+		infoLabel.TextColor3 = RED
+		return
+	end
+	if def.isRoad and Landschap.Soort(gx, gz) == "water" then
+		infoLabel.Text = "🌉 Brug over het water: " .. Landschap.BrugKosten .. " munten per stuk"
+		infoLabel.TextColor3 = Color3.fromRGB(140, 210, 255)
+		return
+	end
 	local mult, found = Config.NeighborEffects(def, gx, gz, lookup)
 	local lines = {}
 	local shown = 0
@@ -737,7 +754,8 @@ RunService.RenderStepped:Connect(function()
 		local gx, gz = Config.SnapCell(def, p.X, p.Z)
 		ghost.Position = Vector3.new((gx + def.cells[1] / 2) * cs, ghost.Size.Y / 2 + 0.2, (gz + def.cells[2] / 2) * cs)
 		local roadOk = def.isRoad or Config.HasRoad(def, gx, gz, isRoadCell)
-		ghost.Color = (footprintOwned(def, gx, gz) and state.coins >= def.cost and roadOk) and GREEN or RED
+		local landOk = Landschap.Past(def, gx, gz)
+		ghost.Color = (footprintOwned(def, gx, gz) and landOk and state.coins >= Landschap.Kosten(def, gx, gz) and roadOk) and GREEN or RED
 		if rangePart then
 			rangePart.Position = Vector3.new(ghost.Position.X, 0.45, ghost.Position.Z)
 		end
@@ -754,8 +772,8 @@ RunService.RenderStepped:Connect(function()
 		if dragging and def.isRoad then
 			dragTo(gx, gz)
 			if infoLabel then
-				infoLabel.Text = string.format("%d stukken weg · 💰 %s", #dragCells, fmt(#dragCells * def.cost))
-				infoLabel.TextColor3 = state.coins >= #dragCells * def.cost and GREEN or RED
+				infoLabel.Text = string.format("%d stukken weg · 💰 %s", #dragCells, fmt(dragCost))
+				infoLabel.TextColor3 = state.coins >= dragCost and GREEN or RED
 			end
 		else
 			updatePreview(def, gx, gz)
