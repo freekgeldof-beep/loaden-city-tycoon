@@ -272,6 +272,22 @@ local function clearGhost()
 	mouse.TargetFilter = nil
 end
 
+-- In een auto stappen: bouw- of sloopmodus uit, anders rijdt de spookdoos mee.
+local function letOpInstappen(char: Model)
+	local hum = char:WaitForChild("Humanoid", 10) :: Humanoid?
+	if hum then
+		hum:GetPropertyChangedSignal("SeatPart"):Connect(function()
+			if hum.SeatPart then
+				clearGhost()
+			end
+		end)
+	end
+end
+if player.Character then
+	task.spawn(letOpInstappen, player.Character)
+end
+player.CharacterAdded:Connect(letOpInstappen)
+
 local function makeGhost(size: Vector3)
 	local g = Instance.new("Part")
 	g.Anchored = true
