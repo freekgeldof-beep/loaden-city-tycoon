@@ -8,6 +8,7 @@ local Lighting = game:GetService("Lighting")
 local Config = require(ReplicatedStorage.Shared.Config)
 local Gebouwen = require(ReplicatedStorage.Shared.Gebouwen)
 local Landschap = require(ReplicatedStorage.Shared.Landschap)
+local Autos = require(ReplicatedStorage.Shared.Autos)
 -- In een niet-gepubliceerde place geeft GetDataStore een fout; dan spelen we zonder opslaan.
 local storeOk, store = pcall(function()
 	return DataStoreService:GetDataStore("LoadenCityTycoonV2")
@@ -149,6 +150,30 @@ local function yellowify(char: Model)
 	bc.Parent = char
 end
 
+-- Iedereen is ook kleiner, zodat je past bij de deuren en de auto's (Autos.SCHAAL).
+local function verklein(char: Model)
+	local hum = char:WaitForChild("Humanoid", 5) :: Humanoid?
+	if not hum or not char.Parent then
+		return
+	end
+	if math.abs(char:GetScale() - Autos.SCHAAL) > 0.01 then
+		local ok, err = pcall(function()
+			char:ScaleTo(Autos.SCHAAL)
+		end)
+		if not ok then
+			warn("Kleiner maken lukte niet:", err)
+		end
+	end
+	hum.WalkSpeed = 11
+	hum.UseJumpPower = false
+	hum.JumpHeight = 4
+end
+
+local function opmaken(char: Model)
+	yellowify(char)
+	verklein(char)
+end
+
 -- Spelerstatus ---------------------------------------------------------------
 type State = {
 	coins: number,
@@ -168,6 +193,7 @@ type State = {
 	noticeUntil: number,
 	stroom: number, -- gemaakte stroom
 	stroomNodig: number, -- gebruikte stroom
+	autos: { Model }, -- geparkeerde en geleende auto's van deze speler
 	noRoad: number, -- gebouwen zonder weg
 	roadUndo: { { any } }, -- laatst gebouwde stukken weg, om ongedaan te maken
 }
@@ -542,6 +568,121 @@ local function isFacing(f: any): boolean
 	return typeof(f) == "number" and (f == 0 or f == 1 or f == 2 or f == 3)
 end
 
+-- Auto's waar je in kunt stappen ---------------------------------------------------
+-- Een auto staat stil (vastgezet). Stap je in, dan mag jouw computer hem besturen
+-- (zie Verkeer.client.luau). Stap je uit (springen), dan blijft hij daar staan.
+local autosFolder = Instance.new("Folder")
+autosFolder.Name = "Autos"
+autosFolder.Parent = workspace
+
+local function maakAuto(s: State, cf: CFrame, kleur: Color3, bus: boolean, soort: string): Model
+	local model = Instance.new("Model")
+	model.Name = bus and "Busje" or "Auto"
+	model:SetAttribute("Rijdbaar", true)
+	model:SetAttribute("Soort", soort) -- "geparkeerd" of "geleend"
+	model:SetAttribute("RompY", Autos.RompY(bus))
+	model:SetAttribute("Lengte", Autos.Lengte(bus))
+	local root: BasePart
+	for i, o in Autos.Onderdelen(bus, kleur) do
+		local p = Instance.new("Part")
+		p.Name = o[1]
+		p.Size = o[2]
+		p.CFrame = cf * CFrame.new(o[3])
+		p.Color = o[4]
+		p.Material = o[5]
+		p.Transparency = o[6]
+		p.CanCollide = false
+		p.CanTouch = false
+		p.Anchored = i == 1
+		p.Parent = model
+		if i == 1 then
+			root = p
+		else
+			local w = Instance.new("WeldConstraint")
+			w.Part0, w.Part1 = root, p
+			w.Parent = p
+		end
+	end
+	model.PrimaryPart = root
+	-- Stoel voor de bestuurder, net achter het midden
+	local seat = Instance.new("Seat")
+	seat.Name = "Bestuurder"
+	seat.Size = Vector3.new(1.4, 0.3, 1.4)
+	seat.CFrame = cf * CFrame.new(0, 1.15, 0.5)
+	seat.Transparency = 1
+	seat.CanCollide = false
+	seat.CanTouch = false -- alleen instappen via de knop, niet per ongeluk
+	seat.Anchored = false
+	seat.Parent = model
+	local w = Instance.new("WeldConstraint")
+	w.Part0, w.Part1 = root, seat
+	w.Parent = seat
+
+	local prompt = Instance.new("ProximityPrompt")
+	prompt.ActionText = "Instappen"
+	prompt.ObjectText = bus and "Busje" or "Auto"
+	prompt.KeyboardKeyCode = Enum.KeyCode.E
+	prompt.HoldDuration = 0.2
+	prompt.MaxActivationDistance = 9
+	prompt.RequiresLineOfSight = false
+	prompt.Parent = root
+	prompt.Triggered:Connect(function(who)
+		local char = who.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		if seat.Occupant or not hum or hum.Health <= 0 or hum.SeatPart then
+			return
+		end
+		seat:Sit(hum)
+	end)
+
+	seat:GetPropertyChangedSignal("Occupant"):Connect(function()
+		local hum = seat.Occupant
+		if hum then
+			local driver = Players:GetPlayerFromCharacter(hum.Parent)
+			prompt.Enabled = false
+			root.Anchored = false
+			if driver then
+				pcall(function()
+					root:SetNetworkOwner(driver)
+				end)
+			end
+		else
+			-- Uitgestapt: rechtop zetten en vastzetten waar hij staat
+			local look = root.CFrame.LookVector
+			local pos = root.Position
+			root.Anchored = true
+			root.CFrame = CFrame.lookAt(pos, pos + Vector3.new(look.X, 0, look.Z))
+			root.AssemblyLinearVelocity = Vector3.zero
+			root.AssemblyAngularVelocity = Vector3.zero
+			prompt.Enabled = true
+		end
+	end)
+	model.Parent = autosFolder
+	table.insert(s.autos, model)
+	return model
+end
+
+local function autoBezet(model: Model): boolean
+	local seat = model:FindFirstChild("Bestuurder") :: Seat?
+	return seat ~= nil and seat.Occupant ~= nil
+end
+
+-- Geparkeerde auto's op een plek waar nu gebouwd wordt, rijden weg.
+local function autosWegUit(s: State, def, gx: number, gz: number)
+	local cs = Config.CellSize
+	for i = #s.autos, 1, -1 do
+		local m = s.autos[i]
+		local root = m.PrimaryPart
+		if root and not autoBezet(m) then
+			local x, z = math.floor(root.Position.X / cs), math.floor(root.Position.Z / cs)
+			if x >= gx and x < gx + def.cells[1] and z >= gz and z < gz + def.cells[2] then
+				m:Destroy()
+				table.remove(s.autos, i)
+			end
+		end
+	end
+end
+
 -- def = de voetafdruk op het land (Gebouwen.Voetafdruk; bij een gedraaid gebouw een kopie).
 -- facing: richting van de voordeur (0-3), of nil = automatisch naar de weg.
 -- fixed: de speler heeft zelf gedraaid, dan draait het gebouw later niet meer vanzelf.
@@ -577,6 +718,9 @@ local function addBuilding(s: State, def, gx: number, gz: number, skipRecalc: bo
 	end
 	s.pop += def.pop
 	table.insert(s.list, rec)
+	if not def.isRoad then
+		autosWegUit(s, def, gx, gz)
+	end
 	if def.isRoad then
 		redrawRoadsAround(s, gx, gz)
 	end
@@ -676,6 +820,7 @@ local function setup(player: Player)
 		stroomNodig = 0,
 		noRoad = 0,
 		roadUndo = {},
+		autos = {},
 	}
 	states[player] = s
 
@@ -783,9 +928,10 @@ local function setup(player: Player)
 
 	local function spawnAt(char: Model)
 		task.wait()
-		char:PivotTo(CFrame.new(s.home + Vector3.new(0, 6, 0)))
+		verklein(char)
+		char:PivotTo(CFrame.new(s.home + Vector3.new(0, 4, 0)))
 	end
-	player.CharacterAppearanceLoaded:Connect(yellowify)
+	player.CharacterAppearanceLoaded:Connect(opmaken)
 	if player.Character then
 		yellowify(player.Character)
 		spawnAt(player.Character)
@@ -1046,6 +1192,110 @@ buyFn.OnServerInvoke = function(player, px, pz)
 	return true, "Land gekocht!"
 end
 
+-- Geparkeerde auto's ------------------------------------------------------------------
+-- Naast je wegen staan een paar auto's op een oprit. Hoe meer weg, hoe meer auto's (max 4).
+local function parkeerPlek(s: State): CFrame?
+	local cs = Config.CellSize
+	local wegen = {}
+	for _, rec in s.list do
+		if rec.def.isRoad then
+			table.insert(wegen, rec)
+		end
+	end
+	if #wegen == 0 then
+		return nil
+	end
+	for _ = 1, 12 do
+		local w = wegen[math.random(#wegen)]
+		local d = DIRS[math.random(#DIRS)]
+		local x, z = w.gx + d[1], w.gz + d[2]
+		local soort = Landschap.Soort(x, z)
+		if not s.occ[key(x, z)] and ownsParcel(s, Config.ParcelOfCell(x), Config.ParcelOfCell(z)) and (soort == "land" or soort == "strand") then
+			local vrij = true
+			for _, m in s.autos do
+				local r = m.PrimaryPart
+				if r and math.floor(r.Position.X / cs) == x and math.floor(r.Position.Z / cs) == z then
+					vrij = false
+				end
+			end
+			if vrij then
+				-- Met de neus naar de weg, op de oprit
+				local pos = Vector3.new((x + 0.5) * cs, 0.3, (z + 0.5) * cs)
+				return CFrame.lookAt(pos, pos - Vector3.new(d[1], 0, d[2]))
+			end
+		end
+	end
+	return nil
+end
+
+task.spawn(function()
+	while true do
+		task.wait(8)
+		for _, s in states do
+			local wegen, geparkeerd = 0, 0
+			for _, rec in s.list do
+				if rec.def.isRoad then
+					wegen += 1
+				end
+			end
+			for _, m in s.autos do
+				if m:GetAttribute("Soort") == "geparkeerd" then
+					geparkeerd += 1
+				end
+			end
+			if wegen > 0 and geparkeerd < math.min(4, 1 + wegen // 15) then
+				local cf = parkeerPlek(s)
+				if cf then
+					local bus = math.random() < 0.15
+					maakAuto(s, cf, bus and Autos.BUSKLEUR or Autos.KLEUREN[math.random(#Autos.KLEUREN)], bus, "geparkeerd")
+				end
+			end
+		end
+	end
+end)
+
+-- Een rijdende auto aanhouden en vriendelijk vragen of je mag rijden.
+-- De auto's van het verkeer bestaan alleen op jouw scherm; de server zet er een echte auto neer.
+local vraagFn = Instance.new("RemoteFunction")
+vraagFn.Name = "VraagAuto"
+vraagFn.Parent = remotes
+
+vraagFn.OnServerInvoke = function(player, cf, bus, kleur)
+	local s = states[player]
+	local char = player.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart") :: BasePart?
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not s or typeof(cf) ~= "CFrame" or type(bus) ~= "boolean" or not isInt(kleur) or not hrp or not hum then
+		return false
+	end
+	if throttled(s) or hum.SeatPart or (hrp.Position - cf.Position).Magnitude > 20 then
+		return false
+	end
+	-- Alleen op je eigen wegen
+	local cs = Config.CellSize
+	if not isRoadAt(s, math.floor(cf.Position.X / cs), math.floor(cf.Position.Z / cs)) then
+		return false
+	end
+	-- Hoogstens 2 geleende auto's tegelijk: de oudste lege gaat terug
+	local geleend = {}
+	for i, m in s.autos do
+		if m:GetAttribute("Soort") == "geleend" and not autoBezet(m) then
+			table.insert(geleend, i)
+		end
+	end
+	if #geleend >= 2 then
+		s.autos[geleend[1]]:Destroy()
+		table.remove(s.autos, geleend[1])
+	end
+	local look = cf.LookVector
+	local pos = Vector3.new(cf.Position.X, 0.6, cf.Position.Z)
+	local kleurC = bus and Autos.BUSKLEUR or Autos.KLEUREN[math.clamp(kleur, 1, #Autos.KLEUREN)]
+	local model = maakAuto(s, CFrame.lookAt(pos, pos + Vector3.new(look.X, 0, look.Z)), kleurC, bus, "geleend")
+	local seat = model:FindFirstChild("Bestuurder") :: Seat
+	seat:Sit(hum)
+	return true
+end
+
 -- Inkomsten ---------------------------------------------------------------------------
 task.spawn(function()
 	while true do
@@ -1075,6 +1325,9 @@ Players.PlayerRemoving:Connect(function(player)
 			part:Destroy()
 		end
 		s.folder:Destroy()
+		for _, m in s.autos do
+			m:Destroy()
+		end
 	end
 	states[player] = nil
 end)

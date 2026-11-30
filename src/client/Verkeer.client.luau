@@ -1,31 +1,25 @@
 -- Verkeer: af en toe rijden er autootjes en busjes over je wegen en bruggen.
 -- Dit gebeurt alleen op je eigen scherm, zodat de server er niets van merkt.
 -- Hoe meer weg je hebt, hoe meer auto's er rijden (maximaal MAX tegelijk).
+-- Ga voor een auto staan: hij stopt en je kunt vriendelijk vragen of je mag rijden.
+-- Onderaan staat ook het zelf rijden in een auto (geparkeerd of geleend).
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 
 local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
+local Autos = require(ReplicatedStorage.Shared:WaitForChild("Autos"))
+local remotes = ReplicatedStorage:WaitForChild("CityRemotes")
 local player = Players.LocalPlayer
 
 local CS = Config.CellSize
 local SNELHEID = 14 -- studs per seconde
-local BAAN = 1.5 -- we rijden rechts: zoveel studs naast het midden van de weg
+local BAAN = 1.7 -- we rijden rechts: zoveel studs naast het midden van de weg
 local WEGHOOGTE = 0.6 -- bovenkant van het asfalt
 local MAX = 12 -- nooit meer auto's dan dit
 local WEG_PER_AUTO = 10 -- per 10 stukken weg mag er een auto bij
 
-local KLEUREN = {
-	Color3.fromRGB(220, 60, 50),
-	Color3.fromRGB(60, 120, 220),
-	Color3.fromRGB(255, 200, 40),
-	Color3.fromRGB(80, 180, 90),
-	Color3.fromRGB(245, 245, 245),
-	Color3.fromRGB(40, 40, 50),
-	Color3.fromRGB(255, 140, 40),
-	Color3.fromRGB(170, 90, 200),
-}
 local DIRS = { Vector3.new(1, 0, 0), Vector3.new(-1, 0, 0), Vector3.new(0, 0, 1), Vector3.new(0, 0, -1) }
 
 local carFolder = Instance.new("Folder")
@@ -77,38 +71,50 @@ task.spawn(function()
 	vuil = true
 end)
 
--- Een auto (of soms een busje) van een paar blokjes. Voorkant = -Z.
+local ANTWOORDEN = {
+	"Natuurlijk! Veel plezier 😊",
+	"Tuurlijk, rij voorzichtig!",
+	"Ga je gang, ik loop wel 🚶",
+	"Leuk dat je het vraagt. Hier, de sleutels!",
+}
+
+local vraag -- (hieronder) vraagt de bestuurder of je mag rijden
+
+-- Een auto (of soms een busje) van een paar blokjes, met dezelfde bouwtekening als de server.
 local function maakAuto()
 	local bus = math.random() < 0.15
-	local L = bus and 6.6 or 4.4
-	local W = 2.6
-	local H = bus and 2.6 or 1.2
-	local kleur = bus and Color3.fromRGB(255, 205, 40) or KLEUREN[math.random(#KLEUREN)]
-	local auto = { parts = {}, offsets = {}, base = {} }
-	local function blok(name, size, offset, color, material, transparency)
+	local kleurNr = math.random(#Autos.KLEUREN)
+	local kleur = bus and Autos.BUSKLEUR or Autos.KLEUREN[kleurNr]
+	local auto = { parts = {}, offsets = {}, base = {}, bus = bus, kleurNr = kleurNr }
+	for _, o in Autos.Onderdelen(bus, kleur) do
 		local p = Instance.new("Part")
-		p.Name = name
+		p.Name = o[1]
 		p.Anchored = true
 		p.CanCollide = false
 		p.CanQuery = false
 		p.CanTouch = false
-		p.Size = size
-		p.Color = color
-		p.Material = material or Enum.Material.SmoothPlastic
+		p.Size = o[2]
+		p.Color = o[4]
+		p.Material = o[5]
 		p.Transparency = 1 -- eerst onzichtbaar, daarna langzaam tevoorschijn
 		p.Parent = carFolder
 		table.insert(auto.parts, p)
-		table.insert(auto.offsets, CFrame.new(offset))
-		table.insert(auto.base, transparency or 0)
+		table.insert(auto.offsets, CFrame.new(o[3]))
+		table.insert(auto.base, o[6])
 	end
-	blok("Wielen", Vector3.new(W + 0.2, 0.9, L - 1.6), Vector3.new(0, 0.45, 0), Color3.fromRGB(30, 30, 30))
-	blok("Romp", Vector3.new(W, H, L), Vector3.new(0, 0.6 + H / 2, 0), kleur)
-	if bus then
-		blok("Ramen", Vector3.new(W + 0.05, 0.8, L - 1.2), Vector3.new(0, 0.6 + H - 0.7, 0.2), Color3.fromRGB(170, 215, 255), Enum.Material.Glass, 0.1)
-	else
-		blok("Cabine", Vector3.new(W - 0.3, 0.9, L * 0.5), Vector3.new(0, 0.6 + H + 0.45, 0.3), Color3.fromRGB(170, 215, 255), Enum.Material.Glass, 0.15)
-	end
-	blok("Lampen", Vector3.new(W - 0.6, 0.3, 0.1), Vector3.new(0, 0.6 + H * 0.5, -L / 2 - 0.05), Color3.fromRGB(255, 245, 200), Enum.Material.Neon)
+	-- Knop om de bestuurder iets te vragen (alleen als je dichtbij staat)
+	local prompt = Instance.new("ProximityPrompt")
+	prompt.ActionText = "Mag ik rijden?"
+	prompt.ObjectText = "Vraag de bestuurder"
+	prompt.KeyboardKeyCode = Enum.KeyCode.E
+	prompt.HoldDuration = 0.3
+	prompt.MaxActivationDistance = 10
+	prompt.RequiresLineOfSight = false
+	prompt.Parent = auto.parts[1]
+	prompt.Triggered:Connect(function()
+		vraag(auto)
+	end)
+	auto.prompt = prompt
 	return auto
 end
 
@@ -172,7 +178,13 @@ end
 local cfs = {}
 local volgende = 0
 
+local rijdt = false -- zit de speler zelf in een auto?
+local mijnPlek: Vector3? = nil -- waar staat de speler (om auto's te laten stoppen)
+
 RunService.Heartbeat:Connect(function(dt)
+	local char = player.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	mijnPlek = hrp and not rijdt and hrp.Position or nil
 	if vuil then
 		wegenLezen()
 	end
@@ -201,7 +213,13 @@ RunService.Heartbeat:Connect(function(dt)
 		local p0 = midden - a.binnen * (CS / 2)
 		local p2 = midden + a.uit * (CS / 2)
 		local lengte = a.binnen == a.uit and CS or CS * 0.8
-		if not a.weg or a.zicht > 0 then
+		-- Staat er iemand voor de auto? Dan stopt hij (zo kun je een auto aanhouden).
+		local wacht = a.gestopt
+		if not wacht and mijnPlek and a.cf then
+			local voor = a.cf.Position + a.cf.LookVector * 4
+			wacht = (Vector3.new(mijnPlek.X, voor.Y, mijnPlek.Z) - voor).Magnitude < 4.5
+		end
+		if (not a.weg or a.zicht > 0) and not wacht then
 			a.t += SNELHEID * dt / lengte
 		end
 		if a.t >= 1 then
@@ -235,11 +253,147 @@ RunService.Heartbeat:Connect(function(dt)
 		local rechts = Vector3.new(-richting.Z, 0, richting.X)
 		pos += rechts * BAAN
 		local cf = CFrame.lookAt(pos, pos + richting)
+		a.cf = cf
+		a.prompt.Enabled = not rijdt and not a.weg
 		table.clear(cfs)
 		for j, p in a.parts do
 			cfs[j] = cf * a.offsets[j]
 			p.Transparency = 1 - (1 - a.base[j]) * a.zicht
 		end
 		workspace:BulkMoveTo(a.parts, cfs, Enum.BulkMoveMode.FireCFrameChanged)
+	end
+end)
+
+-- Vriendelijk vragen ----------------------------------------------------------------------
+local function tekstballon(part: BasePart, tekst: string)
+	local bb = Instance.new("BillboardGui")
+	bb.Size = UDim2.fromOffset(220, 50)
+	bb.StudsOffset = Vector3.new(0, 3.5, 0)
+	bb.AlwaysOnTop = true
+	bb.Adornee = part
+	local l = Instance.new("TextLabel")
+	l.Size = UDim2.fromScale(1, 1)
+	l.BackgroundColor3 = Color3.new(1, 1, 1)
+	l.TextColor3 = Color3.fromRGB(40, 40, 90)
+	l.Font = Enum.Font.FredokaOne
+	l.TextScaled = true
+	l.Text = tekst
+	l.Parent = bb
+	Instance.new("UICorner", l).CornerRadius = UDim.new(0, 12)
+	bb.Parent = part
+end
+
+vraag = function(auto)
+	if auto.gestopt or rijdt or not auto.cf then
+		return
+	end
+	auto.gestopt = true
+	auto.prompt.Enabled = false
+	tekstballon(auto.parts[1], ANTWOORDEN[math.random(#ANTWOORDEN)])
+	task.wait(1.2)
+	-- De server zet een echte auto neer op dezelfde plek, en jij stapt in
+	local midden = auto.cf.Position - auto.cf.RightVector * BAAN
+	local ok = remotes:WaitForChild("VraagAuto"):InvokeServer(CFrame.lookAt(midden, midden + auto.cf.LookVector) + auto.cf.RightVector * BAAN, auto.bus, auto.kleurNr)
+	if ok then
+		-- Deze auto (alleen op jouw scherm) is nu van jou: hij verdwijnt meteen
+		for _, p in auto.parts do
+			p.Transparency = 1
+		end
+		auto.weg = true
+		auto.zicht = 0
+	else
+		auto.gestopt = false
+		auto.prompt.Enabled = true
+	end
+end
+
+-- Zelf rijden -------------------------------------------------------------------------------
+-- Pijltjes of WASD (of de stuurknuppel op je telefoon): W/omhoog = gas, S/omlaag = rem en achteruit,
+-- A/D = sturen. Springen = uitstappen.
+local MAXV = 36 -- studs per seconde
+local ACHTERUIT = 10
+local controls = nil
+task.spawn(function()
+	local ok, mod = pcall(function()
+		return require(player:WaitForChild("PlayerScripts"):WaitForChild("PlayerModule"))
+	end)
+	if ok and mod then
+		controls = mod:GetControls()
+	end
+end)
+
+local snelheid = 0
+local rayParams = RaycastParams.new()
+rayParams.FilterType = Enum.RaycastFilterType.Exclude
+rayParams.IgnoreWater = false
+
+local function rijHulp(auto: Model, dt: number)
+	local root = auto.PrimaryPart
+	if not root then
+		return
+	end
+	local mv = controls and controls:GetMoveVector() or Vector3.zero
+	local gas, stuur = -mv.Z, mv.X
+	if gas > 0.1 then
+		if snelheid < 0 then
+			snelheid = math.min(0, snelheid + 40 * dt)
+		else
+			snelheid = math.min(MAXV, snelheid + 16 * dt * gas)
+		end
+	elseif gas < -0.1 then
+		if snelheid > 0 then
+			snelheid = math.max(0, snelheid - 40 * dt) -- remmen
+		else
+			snelheid = math.max(-ACHTERUIT, snelheid - 10 * dt)
+		end
+	else
+		-- uitrollen
+		local rem = math.min(math.abs(snelheid), 8 * dt)
+		snelheid -= rem * math.sign(snelheid)
+	end
+
+	local rompY = auto:GetAttribute("RompY") or 1.35
+	local lengte = auto:GetAttribute("Lengte") or 5.4
+	local look = root.CFrame.LookVector
+	local yaw = math.atan2(-look.X, -look.Z)
+	yaw -= stuur * 1.9 * dt * math.clamp(snelheid / 10, -1, 1)
+	local richting = Vector3.new(-math.sin(yaw), 0, -math.cos(yaw))
+	local basis = root.Position - Vector3.new(0, rompY, 0)
+	local nieuw = basis + richting * snelheid * dt
+
+	rayParams.FilterDescendantsInstances = { auto, player.Character, carFolder }
+	-- Botsen we ergens tegenaan (een gebouw, een boom)? Dan stoppen we.
+	if math.abs(snelheid) > 0.01 then
+		local vooruit = richting * math.sign(snelheid)
+		local hit = workspace:Raycast(basis + Vector3.new(0, 1.3, 0), vooruit * (math.abs(snelheid * dt) + lengte / 2 + 0.3), rayParams)
+		if hit and hit.Instance ~= workspace.Terrain then
+			snelheid = 0
+			nieuw = basis
+		end
+	end
+	-- De grond onder de auto: weg, brug, gras of heuvel. Niet het water in!
+	local grond = workspace:Raycast(nieuw + Vector3.new(0, 6, 0), Vector3.new(0, -30, 0), rayParams)
+	if not grond or grond.Material == Enum.Material.Water or grond.Position.Y - basis.Y > 2.5 then
+		snelheid = 0
+		nieuw = basis
+	else
+		nieuw = Vector3.new(nieuw.X, grond.Position.Y, nieuw.Z)
+	end
+	root.CFrame = CFrame.new(nieuw + Vector3.new(0, rompY, 0)) * CFrame.Angles(0, yaw, 0)
+	root.AssemblyLinearVelocity = richting * snelheid
+	root.AssemblyAngularVelocity = Vector3.zero
+end
+
+RunService.Heartbeat:Connect(function(dt)
+	local char = player.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	local seat = hum and hum.SeatPart
+	local auto = seat and seat.Name == "Bestuurder" and seat.Parent
+	if auto and auto:IsA("Model") and auto:GetAttribute("Rijdbaar") then
+		rijdt = true
+		rijHulp(auto, dt)
+	else
+		rijdt = false
+		snelheid = 0
 	end
 end)
