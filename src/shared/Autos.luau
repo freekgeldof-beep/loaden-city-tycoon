@@ -10,6 +10,12 @@ local Autos = {}
 
 Autos.SCHAAL = 0.55 -- zo groot is een speler (1 = standaard Roblox). Past bij de deuren van de gebouwen.
 
+-- De bouwtekeningen hieronder zijn op "grote" maat getekend. Zo veel kleiner wordt elke auto echt
+-- (breedte, hoogte, lengte). Zo passen twee auto's naast elkaar op een straat (rijstrook 2,4 tot 2,8 breed)
+-- en past een speler er nog in. Een auto is dan ongeveer 2 studs breed.
+local KX, KY, KZ = 0.68, 0.88, 0.75
+Autos.Maat = Vector3.new(KX, KY, KZ)
+
 local function rgb(r: number, g: number, b: number): Color3
 	return Color3.fromRGB(r, g, b)
 end
@@ -34,14 +40,14 @@ Autos.KLEUREN = {
 -- wiel = doorsnede van de wielen, as = afstand van wiel tot voor/achterkant, cabH/cabL/cabZ = de cabine
 -- (hoogte, lengte, plek), ruitV/ruitA = schuine voor- en achterruit, kleuren = welke lakkleuren passen.
 local MODELLEN = {
-	hatchback = { naam = "Hatchback", L = 4.8, W = 2.6, vrij = 0.55, romp = 1.1, wiel = 1.35, as = 0.95, cabH = 1.2, cabL = 2.1, cabZ = 0.75, ruitV = 0.9, ruitA = 0.35, deuren = 2 },
-	sedan = { naam = "Sedan", L = 5.6, W = 2.7, vrij = 0.5, romp = 1.0, wiel = 1.35, as = 1.1, cabH = 1.1, cabL = 2.0, cabZ = 0.3, ruitV = 1.0, ruitA = 0.8, deuren = 4 },
-	suv = { naam = "SUV", L = 5.6, W = 2.9, vrij = 0.8, romp = 1.35, wiel = 1.75, as = 1.15, cabH = 1.3, cabL = 3.0, cabZ = 0.55, ruitV = 0.8, ruitA = 0.3, deuren = 4, suv = true },
-	sport = { naam = "Sportauto", L = 5.4, W = 2.8, vrij = 0.35, romp = 0.8, wiel = 1.3, as = 1.0, cabH = 0.85, cabL = 1.5, cabZ = 0.6, ruitV = 1.4, ruitA = 1.1, deuren = 2, sport = true, kleuren = { 1, 7, 10, 4, 8, 2, 5 } },
-	busje = { naam = "Busje", L = 6.4, W = 2.9, vrij = 0.6, romp = 1.2, wiel = 1.45, as = 1.15, cabH = 1.5, cabL = 4.6, cabZ = 0.9, ruitV = 0.9, ruitA = 0, busje = true, kleuren = { 3, 6, 11, 7, 2 } },
-	taxi = { naam = "Taxi", L = 5.6, W = 2.7, vrij = 0.5, romp = 1.0, wiel = 1.35, as = 1.1, cabH = 1.1, cabL = 2.0, cabZ = 0.3, ruitV = 1.0, ruitA = 0.8, deuren = 4, taxi = true, kleuren = { 7 } },
-	ijs = { naam = "IJscowagen", L = 6.4, W = 2.9, vrij = 0.6, romp = 1.2, wiel = 1.45, as = 1.15, cabH = 1.5, cabL = 4.6, cabZ = 0.9, ruitV = 0.9, ruitA = 0, busje = true, ijs = true, kleuren = { 5, 12, 3 } },
-	pizza = { naam = "Pizzabusje", L = 6.4, W = 2.9, vrij = 0.6, romp = 1.2, wiel = 1.45, as = 1.15, cabH = 1.5, cabL = 4.6, cabZ = 0.9, ruitV = 0.9, ruitA = 0, busje = true, pizza = true, kleuren = { 1, 3, 10 } },
+	hatchback = { naam = "Hatchback", L = 4.8, W = 2.6, vrij = 0.55, romp = 1.1, wiel = 1.35, as = 0.95, cabH = 1.6, cabL = 2.1, cabZ = 0.75, ruitV = 0.9, ruitA = 0.35, deuren = 2 },
+	sedan = { naam = "Sedan", L = 5.6, W = 2.7, vrij = 0.5, romp = 1.0, wiel = 1.35, as = 1.1, cabH = 1.5, cabL = 2.0, cabZ = 0.3, ruitV = 1.0, ruitA = 0.8, deuren = 4 },
+	suv = { naam = "SUV", L = 5.6, W = 2.9, vrij = 0.8, romp = 1.35, wiel = 1.75, as = 1.15, cabH = 1.7, cabL = 3.0, cabZ = 0.55, ruitV = 0.8, ruitA = 0.3, deuren = 4, suv = true },
+	sport = { naam = "Sportauto", L = 5.4, W = 2.8, vrij = 0.35, romp = 0.8, wiel = 1.3, as = 1.0, cabH = 1.25, cabL = 1.5, cabZ = 0.6, ruitV = 1.4, ruitA = 1.1, deuren = 2, sport = true, kleuren = { 1, 7, 10, 4, 8, 2, 5 } },
+	busje = { naam = "Busje", L = 6.4, W = 2.9, vrij = 0.6, romp = 1.2, wiel = 1.45, as = 1.15, cabH = 1.7, cabL = 4.6, cabZ = 0.9, ruitV = 0.9, ruitA = 0, busje = true, kleuren = { 3, 6, 11, 7, 2 } },
+	taxi = { naam = "Taxi", L = 5.6, W = 2.7, vrij = 0.5, romp = 1.0, wiel = 1.35, as = 1.1, cabH = 1.5, cabL = 2.0, cabZ = 0.3, ruitV = 1.0, ruitA = 0.8, deuren = 4, taxi = true, kleuren = { 7 } },
+	ijs = { naam = "IJscowagen", L = 6.4, W = 2.9, vrij = 0.6, romp = 1.2, wiel = 1.45, as = 1.15, cabH = 1.7, cabL = 4.6, cabZ = 0.9, ruitV = 0.9, ruitA = 0, busje = true, ijs = true, kleuren = { 5, 12, 3 } },
+	pizza = { naam = "Pizzabusje", L = 6.4, W = 2.9, vrij = 0.6, romp = 1.2, wiel = 1.45, as = 1.15, cabH = 1.7, cabL = 4.6, cabZ = 0.9, ruitV = 0.9, ruitA = 0, busje = true, pizza = true, kleuren = { 1, 3, 10 } },
 }
 
 -- Welke modellen rijden er rond, en hoe vaak (gewone auto's het meest)
@@ -72,25 +78,30 @@ end
 
 -- Hoe lang is de auto (voor botsen)
 function Autos.Lengte(model: string): number
-	return MODELLEN[model].L
+	return MODELLEN[model].L * KZ
+end
+
+-- Hoe breed is de auto (zonder spiegels)
+function Autos.Breedte(model: string): number
+	return MODELLEN[model].W * KX
 end
 
 -- Hoogte van het midden van de romp (het hoofdblok) boven het wegdek
 function Autos.RompY(model: string): number
 	local m = MODELLEN[model]
-	return m.vrij + m.romp / 2
+	return (m.vrij + m.romp / 2) * KY
 end
 
 -- Waar zit de bestuurder (ten opzichte van het midden van de auto op het wegdek)
 function Autos.Stoel(model: string): Vector3
 	local m = MODELLEN[model]
-	return Vector3.new(-0.45, m.vrij + m.romp * 0.3, m.cabZ - m.cabL / 2 + 0.9)
+	return Vector3.new(-0.45 * KX, (m.vrij + m.romp * 0.15) * KY, (m.cabZ - m.cabL / 2 + 0.9) * KZ)
 end
 
 -- Hoogte van de binnenkant van het dak (boven het wegdek): het hoofd van de bestuurder moet hieronder
 function Autos.DakY(model: string): number
 	local m = MODELLEN[model]
-	return m.vrij + m.romp + m.cabH
+	return (m.vrij + m.romp + m.cabH) * KY
 end
 
 local ZWART = rgb(28, 28, 30)
@@ -217,7 +228,7 @@ function Autos.Onderdelen(model: string, lak: Color3)
 		blok("Achterlicht", Vector3.new(0.12, 0.5, 0.5), at(sx * (W / 2 - 0.45), ly, az + 0.05) * LANGS_Z, rgb(230, 30, 35), M.Neon, 0, CIL)
 		-- Spiegel naast de voorruit
 		local sz = m.busje and (voorZ + 0.2) or (voorZ - m.ruitV * 0.2)
-		blok("Spiegel", Vector3.new(0.45, 0.32, 0.22), at(sx * (W / 2 + 0.2), boven + 0.28, sz), lak)
+		blok("Spiegel", Vector3.new(0.35, 0.32, 0.22), at(sx * (W / 2 + 0.15), boven + 0.28, sz), lak)
 	end
 	blok("Bumper", Vector3.new(W + 0.2, 0.42, 0.42), at(0, vrij + 0.15, vz - 0.12), CHROOM, M.Metal, 0, CIL)
 	blok("Bumper", Vector3.new(W + 0.2, 0.42, 0.42), at(0, vrij + 0.15, az + 0.12), CHROOM, M.Metal, 0, CIL)
@@ -246,6 +257,28 @@ function Autos.Onderdelen(model: string, lak: Color3)
 	if m.taxi then
 		blok("Taxibord", Vector3.new(1.2, 0.45, 0.45), at(0, boven + cabH + 0.42, cabZ), rgb(255, 245, 200), M.Neon, 0, nil, nil, { "TAXI", ZWART, Enum.NormalId.Front, Enum.NormalId.Back })
 		blok("Ruitjes", Vector3.new(W + 0.05, 0.22, L - 1.2), at(0, vrij + romp * 0.35, 0), ZWART)
+	end
+
+	-- Alles kleiner maken (zie KX, KY, KZ bovenaan). Alle blokjes staan recht of een kwartslag gedraaid,
+	-- dus per kant van een blokje kijken we langs welke richting in de wereld die ligt.
+	local maat = Vector3.new(KX, KY, KZ)
+	local function factor(richting: Vector3): number
+		return math.abs(richting.X) * KX + math.abs(richting.Y) * KY + math.abs(richting.Z) * KZ
+	end
+	for _, o in lijst do
+		local cf: CFrame = o[4]
+		local size: Vector3 = o[3]
+		local fx, fy, fz = factor(cf.RightVector), factor(cf.UpVector), factor(-cf.LookVector)
+		if o[8] == CIL then
+			-- Cilinder: de twee kanten van de doorsnede even groot houden, anders wordt hij niet rond.
+			-- Ligt de doorsnede rechtop (wielen), dan volgen we de hoogte zodat het wiel de grond raakt.
+			local d = (math.abs(cf.RightVector.Y) < 0.5) and KY or math.min(fy, fz)
+			fy, fz = d, d
+		elseif o[8] == BOL then
+			fx, fy, fz = KY, KY, KY
+		end
+		o[3] = Vector3.new(size.X * fx, size.Y * fy, size.Z * fz)
+		o[4] = (cf - cf.Position) + cf.Position * maat
 	end
 	return lijst
 end

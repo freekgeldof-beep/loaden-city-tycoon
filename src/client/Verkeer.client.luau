@@ -16,7 +16,7 @@ local player = Players.LocalPlayer
 
 local CS = Config.CellSize
 local SNELHEID = 14 -- studs per seconde
-local BAAN = 1.7 -- we rijden rechts: zoveel studs naast het midden van de weg
+local BAAN = 1.3 -- we rijden rechts: zoveel studs naast het midden van de weg (midden van je rijstrook; auto is ~2 breed)
 local WEGHOOGTE = 0.6 -- bovenkant van het asfalt
 local MAX = 30 -- nooit meer auto's dan dit
 local WEG_PER_AUTO = 3 -- per 3 stukken weg mag er een auto bij
@@ -256,7 +256,7 @@ RunService.Heartbeat:Connect(function(dt)
 		if not wacht and mijnPlek and a.cf then
 			-- Alleen als je echt op zijn rijstrook staat, vlak voor de auto
 			local voor = a.cf.Position + a.cf.LookVector * 3.5
-			wacht = math.abs(mijnPlek.Y - voor.Y) < 5 and (Vector3.new(mijnPlek.X, voor.Y, mijnPlek.Z) - voor).Magnitude < 2.4
+			wacht = math.abs(mijnPlek.Y - voor.Y) < 5 and (Vector3.new(mijnPlek.X, voor.Y, mijnPlek.Z) - voor).Magnitude < 1.8
 		end
 		-- Rijdt er vlak voor ons een auto dezelfde kant op? Dan even wachten (geen botsingen).
 		if not wacht and a.cf and not a.weg then
@@ -409,6 +409,7 @@ local function knalTekst(part: BasePart, tekst: string)
 	TweenService:Create(bb, TweenInfo.new(0.25, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Size = UDim2.fromOffset(200, 60) }):Play()
 end
 
+local stuiterTot = 0
 local function botsing(root: BasePart, ander)
 	if os.clock() < botsTot then
 		snelheid = 0
@@ -420,8 +421,9 @@ local function botsing(root: BasePart, ander)
 		snelheid = 0 -- zachtjes ertegenaan: gewoon stoppen
 		return
 	end
-	-- Terugstuiteren
+	-- Terugstuiteren (even geen gas, zodat je het terugstuiteren ook ziet als je W ingedrukt houdt)
 	snelheid = -math.sign(snelheid) * math.clamp(hard * 0.45, 4, 14)
+	stuiterTot = os.clock() + 0.45
 	hop, hopHoog = 1, math.clamp(hard / 20, 0.4, 1.4)
 	schud = 0.35
 	knalTekst(root, KNAL[math.random(#KNAL)])
@@ -447,6 +449,9 @@ local function rijHulp(auto: Model, dt: number)
 	end
 	local mv = controls and controls:GetMoveVector() or Vector3.zero
 	local gas, stuur = -mv.Z, mv.X
+	if os.clock() < stuiterTot then
+		gas = 0 -- we stuiteren nog terug
+	end
 	if gas > 0.1 then
 		if snelheid < 0 then
 			snelheid = math.min(0, snelheid + 40 * dt)
@@ -486,7 +491,7 @@ local function rijHulp(auto: Model, dt: number)
 			-- Auto's van het verkeer (die bestaan alleen op jouw scherm)
 			local voorPunt = basis + vooruit * (lengte / 2 + 1.2)
 			for _, a in autos do
-				if a.cf and not a.weg and a.zicht > 0.5 and (Vector3.new(a.cf.Position.X, basis.Y, a.cf.Position.Z) - voorPunt).Magnitude < 2.6 then
+				if a.cf and not a.weg and a.zicht > 0.5 and (Vector3.new(a.cf.Position.X, basis.Y, a.cf.Position.Z) - voorPunt).Magnitude < 2 then
 					botsing(root, a)
 					nieuw = basis
 					break
