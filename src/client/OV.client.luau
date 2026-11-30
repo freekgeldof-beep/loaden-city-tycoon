@@ -25,7 +25,7 @@ local TREIN_V = 16 -- topsnelheid van de trein (studs per seconde)
 local TREIN_OP = 5 -- optrekken
 local TREIN_REM = 6 -- remmen
 local BUS_V = 11
-local BAAN = 1.7 -- rechts rijden: zoveel naast het midden van de weg
+local BAAN = 1.5 -- rechts rijden: zoveel naast het midden van de weg
 local WEGHOOGTE = 0.6
 local DIRS = Vervoer.RICHTINGEN
 

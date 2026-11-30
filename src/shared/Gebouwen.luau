@@ -1841,7 +1841,8 @@ function Gebouwen.Bouw(def, gx: number, gz: number, parent: Instance, richting: 
 	end
 	-- Prestige: dure uitvoeringen krijgen een gouden ster bovenop
 	if (def.variant or 0) >= 20 then
-		k:bol("Ster", 2.6, 0, k.top + 2.4, 0, KLEUR.goud, M.Neon)
+		-- Geen Neon: dat gaf 's nachts een grote gele vlek door bloom
+		k:bol("Ster", 1.2, 0, k.top + 1.4, 0, KLEUR.goud, M.Metal)
 	end
 	return k.count
 end

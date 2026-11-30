@@ -2333,7 +2333,8 @@ function Gebouwen.Bouw(def, gx: number, gz: number, parent: Instance, richting: 
 	end
 	-- Prestige: dure uitvoeringen krijgen een gouden ster bovenop
 	if (def.variant or 0) >= 20 then
-		k:bol("Ster", 2.6, 0, k.top + 2.4, 0, KLEUR.goud, M.Neon)
+		-- Geen Neon: dat gaf 's nachts een grote gele vlek door bloom
+		k:bol("Ster", 1.2, 0, k.top + 1.4, 0, KLEUR.goud, M.Metal)
 	end
 	return k.count
 end
@@ -2824,6 +2825,12 @@ local Autos = {}
 
 Autos.SCHAAL = 0.55 -- zo groot is een speler (1 = standaard Roblox). Past bij de deuren van de gebouwen.
 
+-- De bouwtekeningen hieronder zijn op "grote" maat getekend. Zo veel kleiner wordt elke auto echt
+-- (breedte, hoogte, lengte). Zo passen twee auto's naast elkaar op een straat (rijstrook 2,4 tot 2,8 breed)
+-- en past een speler er nog in. Een auto is dan ongeveer 2 studs breed.
+local KX, KY, KZ = 0.68, 0.88, 0.75
+Autos.Maat = Vector3.new(KX, KY, KZ)
+
 local function rgb(r: number, g: number, b: number): Color3
 	return Color3.fromRGB(r, g, b)
 end
@@ -2848,14 +2855,14 @@ Autos.KLEUREN = {
 -- wiel = doorsnede van de wielen, as = afstand van wiel tot voor/achterkant, cabH/cabL/cabZ = de cabine
 -- (hoogte, lengte, plek), ruitV/ruitA = schuine voor- en achterruit, kleuren = welke lakkleuren passen.
 local MODELLEN = {
-	hatchback = { naam = "Hatchback", L = 4.8, W = 2.6, vrij = 0.55, romp = 1.1, wiel = 1.35, as = 0.95, cabH = 1.2, cabL = 2.1, cabZ = 0.75, ruitV = 0.9, ruitA = 0.35, deuren = 2 },
-	sedan = { naam = "Sedan", L = 5.6, W = 2.7, vrij = 0.5, romp = 1.0, wiel = 1.35, as = 1.1, cabH = 1.1, cabL = 2.0, cabZ = 0.3, ruitV = 1.0, ruitA = 0.8, deuren = 4 },
-	suv = { naam = "SUV", L = 5.6, W = 2.9, vrij = 0.8, romp = 1.35, wiel = 1.75, as = 1.15, cabH = 1.3, cabL = 3.0, cabZ = 0.55, ruitV = 0.8, ruitA = 0.3, deuren = 4, suv = true },
-	sport = { naam = "Sportauto", L = 5.4, W = 2.8, vrij = 0.35, romp = 0.8, wiel = 1.3, as = 1.0, cabH = 0.85, cabL = 1.5, cabZ = 0.6, ruitV = 1.4, ruitA = 1.1, deuren = 2, sport = true, kleuren = { 1, 7, 10, 4, 8, 2, 5 } },
-	busje = { naam = "Busje", L = 6.4, W = 2.9, vrij = 0.6, romp = 1.2, wiel = 1.45, as = 1.15, cabH = 1.5, cabL = 4.6, cabZ = 0.9, ruitV = 0.9, ruitA = 0, busje = true, kleuren = { 3, 6, 11, 7, 2 } },
-	taxi = { naam = "Taxi", L = 5.6, W = 2.7, vrij = 0.5, romp = 1.0, wiel = 1.35, as = 1.1, cabH = 1.1, cabL = 2.0, cabZ = 0.3, ruitV = 1.0, ruitA = 0.8, deuren = 4, taxi = true, kleuren = { 7 } },
-	ijs = { naam = "IJscowagen", L = 6.4, W = 2.9, vrij = 0.6, romp = 1.2, wiel = 1.45, as = 1.15, cabH = 1.5, cabL = 4.6, cabZ = 0.9, ruitV = 0.9, ruitA = 0, busje = true, ijs = true, kleuren = { 5, 12, 3 } },
-	pizza = { naam = "Pizzabusje", L = 6.4, W = 2.9, vrij = 0.6, romp = 1.2, wiel = 1.45, as = 1.15, cabH = 1.5, cabL = 4.6, cabZ = 0.9, ruitV = 0.9, ruitA = 0, busje = true, pizza = true, kleuren = { 1, 3, 10 } },
+	hatchback = { naam = "Hatchback", L = 4.8, W = 2.6, vrij = 0.55, romp = 1.1, wiel = 1.35, as = 0.95, cabH = 1.6, cabL = 2.1, cabZ = 0.75, ruitV = 0.9, ruitA = 0.35, deuren = 2 },
+	sedan = { naam = "Sedan", L = 5.6, W = 2.7, vrij = 0.5, romp = 1.0, wiel = 1.35, as = 1.1, cabH = 1.5, cabL = 2.0, cabZ = 0.3, ruitV = 1.0, ruitA = 0.8, deuren = 4 },
+	suv = { naam = "SUV", L = 5.6, W = 2.9, vrij = 0.8, romp = 1.35, wiel = 1.75, as = 1.15, cabH = 1.7, cabL = 3.0, cabZ = 0.55, ruitV = 0.8, ruitA = 0.3, deuren = 4, suv = true },
+	sport = { naam = "Sportauto", L = 5.4, W = 2.8, vrij = 0.35, romp = 0.8, wiel = 1.3, as = 1.0, cabH = 1.25, cabL = 1.5, cabZ = 0.6, ruitV = 1.4, ruitA = 1.1, deuren = 2, sport = true, kleuren = { 1, 7, 10, 4, 8, 2, 5 } },
+	busje = { naam = "Busje", L = 6.4, W = 2.9, vrij = 0.6, romp = 1.2, wiel = 1.45, as = 1.15, cabH = 1.7, cabL = 4.6, cabZ = 0.9, ruitV = 0.9, ruitA = 0, busje = true, kleuren = { 3, 6, 11, 7, 2 } },
+	taxi = { naam = "Taxi", L = 5.6, W = 2.7, vrij = 0.5, romp = 1.0, wiel = 1.35, as = 1.1, cabH = 1.5, cabL = 2.0, cabZ = 0.3, ruitV = 1.0, ruitA = 0.8, deuren = 4, taxi = true, kleuren = { 7 } },
+	ijs = { naam = "IJscowagen", L = 6.4, W = 2.9, vrij = 0.6, romp = 1.2, wiel = 1.45, as = 1.15, cabH = 1.7, cabL = 4.6, cabZ = 0.9, ruitV = 0.9, ruitA = 0, busje = true, ijs = true, kleuren = { 5, 12, 3 } },
+	pizza = { naam = "Pizzabusje", L = 6.4, W = 2.9, vrij = 0.6, romp = 1.2, wiel = 1.45, as = 1.15, cabH = 1.7, cabL = 4.6, cabZ = 0.9, ruitV = 0.9, ruitA = 0, busje = true, pizza = true, kleuren = { 1, 3, 10 } },
 }
 
 -- Welke modellen rijden er rond, en hoe vaak (gewone auto's het meest)
@@ -2886,25 +2893,30 @@ end
 
 -- Hoe lang is de auto (voor botsen)
 function Autos.Lengte(model: string): number
-	return MODELLEN[model].L
+	return MODELLEN[model].L * KZ
+end
+
+-- Hoe breed is de auto (zonder spiegels)
+function Autos.Breedte(model: string): number
+	return MODELLEN[model].W * KX
 end
 
 -- Hoogte van het midden van de romp (het hoofdblok) boven het wegdek
 function Autos.RompY(model: string): number
 	local m = MODELLEN[model]
-	return m.vrij + m.romp / 2
+	return (m.vrij + m.romp / 2) * KY
 end
 
 -- Waar zit de bestuurder (ten opzichte van het midden van de auto op het wegdek)
 function Autos.Stoel(model: string): Vector3
 	local m = MODELLEN[model]
-	return Vector3.new(-0.45, m.vrij + m.romp * 0.3, m.cabZ - m.cabL / 2 + 0.9)
+	return Vector3.new(-0.45 * KX, (m.vrij + m.romp * 0.15) * KY, (m.cabZ - m.cabL / 2 + 0.9) * KZ)
 end
 
 -- Hoogte van de binnenkant van het dak (boven het wegdek): het hoofd van de bestuurder moet hieronder
 function Autos.DakY(model: string): number
 	local m = MODELLEN[model]
-	return m.vrij + m.romp + m.cabH
+	return (m.vrij + m.romp + m.cabH) * KY
 end
 
 local ZWART = rgb(28, 28, 30)
@@ -3031,7 +3043,7 @@ function Autos.Onderdelen(model: string, lak: Color3)
 		blok("Achterlicht", Vector3.new(0.12, 0.5, 0.5), at(sx * (W / 2 - 0.45), ly, az + 0.05) * LANGS_Z, rgb(230, 30, 35), M.Neon, 0, CIL)
 		-- Spiegel naast de voorruit
 		local sz = m.busje and (voorZ + 0.2) or (voorZ - m.ruitV * 0.2)
-		blok("Spiegel", Vector3.new(0.45, 0.32, 0.22), at(sx * (W / 2 + 0.2), boven + 0.28, sz), lak)
+		blok("Spiegel", Vector3.new(0.35, 0.32, 0.22), at(sx * (W / 2 + 0.15), boven + 0.28, sz), lak)
 	end
 	blok("Bumper", Vector3.new(W + 0.2, 0.42, 0.42), at(0, vrij + 0.15, vz - 0.12), CHROOM, M.Metal, 0, CIL)
 	blok("Bumper", Vector3.new(W + 0.2, 0.42, 0.42), at(0, vrij + 0.15, az + 0.12), CHROOM, M.Metal, 0, CIL)
@@ -3060,6 +3072,28 @@ function Autos.Onderdelen(model: string, lak: Color3)
 	if m.taxi then
 		blok("Taxibord", Vector3.new(1.2, 0.45, 0.45), at(0, boven + cabH + 0.42, cabZ), rgb(255, 245, 200), M.Neon, 0, nil, nil, { "TAXI", ZWART, Enum.NormalId.Front, Enum.NormalId.Back })
 		blok("Ruitjes", Vector3.new(W + 0.05, 0.22, L - 1.2), at(0, vrij + romp * 0.35, 0), ZWART)
+	end
+
+	-- Alles kleiner maken (zie KX, KY, KZ bovenaan). Alle blokjes staan recht of een kwartslag gedraaid,
+	-- dus per kant van een blokje kijken we langs welke richting in de wereld die ligt.
+	local maat = Vector3.new(KX, KY, KZ)
+	local function factor(richting: Vector3): number
+		return math.abs(richting.X) * KX + math.abs(richting.Y) * KY + math.abs(richting.Z) * KZ
+	end
+	for _, o in lijst do
+		local cf: CFrame = o[4]
+		local size: Vector3 = o[3]
+		local fx, fy, fz = factor(cf.RightVector), factor(cf.UpVector), factor(-cf.LookVector)
+		if o[8] == CIL then
+			-- Cilinder: de twee kanten van de doorsnede even groot houden, anders wordt hij niet rond.
+			-- Ligt de doorsnede rechtop (wielen), dan volgen we de hoogte zodat het wiel de grond raakt.
+			local d = (math.abs(cf.RightVector.Y) < 0.5) and KY or math.min(fy, fz)
+			fy, fz = d, d
+		elseif o[8] == BOL then
+			fx, fy, fz = KY, KY, KY
+		end
+		o[3] = Vector3.new(size.X * fx, size.Y * fy, size.Z * fz)
+		o[4] = (cf - cf.Position) + cf.Position * maat
 	end
 	return lijst
 end
@@ -3999,7 +4033,7 @@ local function maakAuto(s: State, cf: CFrame, kleur: Color3, merk: string, soort
 	-- Stoel voor de bestuurder, net achter het midden
 	local seat = Instance.new("Seat")
 	seat.Name = "Bestuurder"
-	seat.Size = Vector3.new(1.4, 0.3, 1.4)
+	seat.Size = Vector3.new(1, 0.3, 1)
 	seat.CFrame = cf * CFrame.new(Autos.Stoel(merk))
 	seat.Transparency = 1
 	seat.CanCollide = false
@@ -4027,22 +4061,50 @@ local function maakAuto(s: State, cf: CFrame, kleur: Color3, merk: string, soort
 		seat:Sit(hum)
 	end)
 
+	-- Benen van de bestuurder zijn onzichtbaar zolang hij rijdt (ze zitten in de auto en zouden
+	-- anders onder de auto uitsteken als hij dieper in zijn stoel zakt).
+	local verstopt: { [BasePart]: number } = {}
+	local function benenTerug()
+		for p, t in verstopt do
+			if p.Parent then
+				p.Transparency = t
+			end
+		end
+		table.clear(verstopt)
+	end
 	seat:GetPropertyChangedSignal("Occupant"):Connect(function()
 		local hum = seat.Occupant
 		if hum then
 			local driver = Players:GetPlayerFromCharacter(hum.Parent)
 			prompt.Enabled = false
-			-- Past de bestuurder? Steekt het hoofd door het dak, dan zakt hij dieper in zijn stoel.
-			task.delay(0.15, function()
-				local weld = seat:FindFirstChild("SeatWeld") :: Weld?
-				local head = hum.Parent and hum.Parent:FindFirstChild("Head") :: BasePart?
-				if not (weld and head and seat.Occupant == hum) then
-					return
+			benenTerug()
+			for _, p in hum.Parent:GetChildren() do
+				if p:IsA("BasePart") and (p.Name:find("Leg") or p.Name:find("Foot")) then
+					verstopt[p] = p.Transparency
+					p.Transparency = 1
 				end
-				local top = seat.CFrame:PointToObjectSpace(head.Position + Vector3.new(0, head.Size.Y / 2, 0)).Y
-				local dak = Autos.DakY(merk) - Autos.Stoel(merk).Y - 0.15
-				if top > dak then
-					weld.C0 = weld.C0 * CFrame.new(0, -(top - dak), 0)
+			end
+			-- Past de bestuurder? Steekt het hoofd door het dak, dan zakt hij dieper in zijn stoel.
+			-- We meten een paar keer (het zitten duurt even voordat het lichaam op zijn plek zit).
+			task.spawn(function()
+				local basisC0: CFrame? = nil
+				local omlaag = 0
+				for _ = 1, 12 do
+					task.wait(0.2)
+					if seat.Occupant ~= hum then
+						return
+					end
+					local weld = seat:FindFirstChild("SeatWeld") :: Weld?
+					local head = hum.Parent and hum.Parent:FindFirstChild("Head") :: BasePart?
+					if weld and head then
+						basisC0 = basisC0 or weld.C0
+						local top = seat.CFrame:PointToObjectSpace(head.Position + Vector3.new(0, head.Size.Y / 2, 0)).Y
+						local dak = Autos.DakY(merk) - Autos.Stoel(merk).Y - 0.2
+						if top > dak + 0.05 then
+							omlaag += top - dak
+							weld.C0 = (basisC0 :: CFrame) * CFrame.new(0, -omlaag, 0)
+						end
+					end
 				end
 			end)
 			root.Anchored = false
@@ -4052,7 +4114,8 @@ local function maakAuto(s: State, cf: CFrame, kleur: Color3, merk: string, soort
 				end)
 			end
 		else
-			-- Uitgestapt: rechtop zetten en vastzetten waar hij staat
+			-- Uitgestapt: benen weer zichtbaar, auto rechtop zetten en vastzetten waar hij staat
+			benenTerug()
 			local look = root.CFrame.LookVector
 			local pos = root.Position
 			root.Anchored = true
@@ -4468,6 +4531,12 @@ undoRoadsFn.OnServerInvoke = function(player)
 				removeRec(s, rec, true)
 				refund += Landschap.Kosten(rec.def, rec.gx, rec.gz)
 				removed += 1
+				if rec.vervangen then
+					-- Deze weg verving een andere soort: die oude weg komt terug,
+					-- en het geld dat je daarvoor terugkreeg gaat er weer af.
+					addBuilding(s, rec.vervangen, rec.gx, rec.gz, true)
+					refund -= Landschap.Kosten(rec.vervangen, rec.gx, rec.gz)
+				end
 				x0, z0 = math.min(x0, rec.gx), math.min(z0, rec.gz)
 				x1, z1 = math.max(x1, rec.gx), math.max(z1, rec.gz)
 			end
@@ -4531,25 +4600,36 @@ roadsFn.OnServerInvoke = function(player, cells, roadId)
 		if type(cell) == "table" and isInt(cell[1]) and isInt(cell[2]) then
 			local gx, gz = cell[1], cell[2]
 			local cost = Landschap.Kosten(def, gx, gz)
-			if s.coins < cost then
+			-- Ligt er al een andere soort weg? Dan vervangen we die: je betaalt alleen het verschil.
+			-- (Die plek is al van jou en ligt goed, dus de nieuwe weg past daar altijd.)
+			local old = s.occ[key(gx, gz)]
+			local oldDef = old and old.def.isRoad and old.def ~= def and old.def or nil
+			local oldCost = oldDef and Landschap.Kosten(oldDef, gx, gz) or 0
+			if s.coins + oldCost < cost then
 				why = "Te weinig munten"
 				break
 			end
-			-- Ligt er al een andere soort weg? Dan vervangen we die (oude weg: geld terug).
-			local old = s.occ[key(gx, gz)]
-			if old and old.def.isRoad and old.def ~= def then
-				s.coins += Landschap.Kosten(old.def, old.gx, old.gz)
+			if oldDef then
+				s.coins += oldCost
 				removeRec(s, old, true)
 				replaced += 1
 			end
 			local fits, reason = footprintOk(s, def, gx, gz)
+			if not fits and oldDef then
+				-- Toch niet gelukt: oude weg terugzetten en het geld weer afhalen
+				addBuilding(s, oldDef, gx, gz, true)
+				s.coins -= oldCost
+				replaced -= 1
+			end
 			if fits then
 				s.coins -= cost
-				spent += cost
+				spent += cost - oldCost -- bij vervangen alleen het verschil
 				if cost ~= def.cost then
 					bridges += 1
 				end
-				table.insert(placedRecs, addBuilding(s, def, gx, gz, true))
+				local nieuw = addBuilding(s, def, gx, gz, true)
+				nieuw.vervangen = oldDef -- zodat rechts klikken de oude weg terugzet
+				table.insert(placedRecs, nieuw)
 				table.insert(placedCells, { gx, gz })
 				placed += 1
 			else
@@ -5045,6 +5125,22 @@ local function clearGhost()
 	mode, selected = nil, nil
 	mouse.TargetFilter = nil
 end
+
+-- In een auto stappen: bouw- of sloopmodus uit, anders rijdt de spookdoos mee.
+local function letOpInstappen(char: Model)
+	local hum = char:WaitForChild("Humanoid", 10) :: Humanoid?
+	if hum then
+		hum:GetPropertyChangedSignal("SeatPart"):Connect(function()
+			if hum.SeatPart then
+				clearGhost()
+			end
+		end)
+	end
+end
+if player.Character then
+	task.spawn(letOpInstappen, player.Character)
+end
+player.CharacterAdded:Connect(letOpInstappen)
 
 local function makeGhost(size: Vector3)
 	local g = Instance.new("Part")
@@ -5725,7 +5821,7 @@ local player = Players.LocalPlayer
 
 local CS = Config.CellSize
 local SNELHEID = 14 -- studs per seconde
-local BAAN = 1.7 -- we rijden rechts: zoveel studs naast het midden van de weg
+local BAAN = 1.3 -- we rijden rechts: zoveel studs naast het midden van de weg (midden van je rijstrook; auto is ~2 breed)
 local WEGHOOGTE = 0.6 -- bovenkant van het asfalt
 local MAX = 30 -- nooit meer auto's dan dit
 local WEG_PER_AUTO = 3 -- per 3 stukken weg mag er een auto bij
@@ -5965,7 +6061,7 @@ RunService.Heartbeat:Connect(function(dt)
 		if not wacht and mijnPlek and a.cf then
 			-- Alleen als je echt op zijn rijstrook staat, vlak voor de auto
 			local voor = a.cf.Position + a.cf.LookVector * 3.5
-			wacht = math.abs(mijnPlek.Y - voor.Y) < 5 and (Vector3.new(mijnPlek.X, voor.Y, mijnPlek.Z) - voor).Magnitude < 2.4
+			wacht = math.abs(mijnPlek.Y - voor.Y) < 5 and (Vector3.new(mijnPlek.X, voor.Y, mijnPlek.Z) - voor).Magnitude < 1.8
 		end
 		-- Rijdt er vlak voor ons een auto dezelfde kant op? Dan even wachten (geen botsingen).
 		if not wacht and a.cf and not a.weg then
@@ -6118,6 +6214,7 @@ local function knalTekst(part: BasePart, tekst: string)
 	TweenService:Create(bb, TweenInfo.new(0.25, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Size = UDim2.fromOffset(200, 60) }):Play()
 end
 
+local stuiterTot = 0
 local function botsing(root: BasePart, ander)
 	if os.clock() < botsTot then
 		snelheid = 0
@@ -6129,8 +6226,9 @@ local function botsing(root: BasePart, ander)
 		snelheid = 0 -- zachtjes ertegenaan: gewoon stoppen
 		return
 	end
-	-- Terugstuiteren
+	-- Terugstuiteren (even geen gas, zodat je het terugstuiteren ook ziet als je W ingedrukt houdt)
 	snelheid = -math.sign(snelheid) * math.clamp(hard * 0.45, 4, 14)
+	stuiterTot = os.clock() + 0.45
 	hop, hopHoog = 1, math.clamp(hard / 20, 0.4, 1.4)
 	schud = 0.35
 	knalTekst(root, KNAL[math.random(#KNAL)])
@@ -6156,6 +6254,9 @@ local function rijHulp(auto: Model, dt: number)
 	end
 	local mv = controls and controls:GetMoveVector() or Vector3.zero
 	local gas, stuur = -mv.Z, mv.X
+	if os.clock() < stuiterTot then
+		gas = 0 -- we stuiteren nog terug
+	end
 	if gas > 0.1 then
 		if snelheid < 0 then
 			snelheid = math.min(0, snelheid + 40 * dt)
@@ -6195,7 +6296,7 @@ local function rijHulp(auto: Model, dt: number)
 			-- Auto's van het verkeer (die bestaan alleen op jouw scherm)
 			local voorPunt = basis + vooruit * (lengte / 2 + 1.2)
 			for _, a in autos do
-				if a.cf and not a.weg and a.zicht > 0.5 and (Vector3.new(a.cf.Position.X, basis.Y, a.cf.Position.Z) - voorPunt).Magnitude < 2.6 then
+				if a.cf and not a.weg and a.zicht > 0.5 and (Vector3.new(a.cf.Position.X, basis.Y, a.cf.Position.Z) - voorPunt).Magnitude < 2 then
 					botsing(root, a)
 					nieuw = basis
 					break

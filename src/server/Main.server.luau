@@ -762,7 +762,7 @@ local function maakAuto(s: State, cf: CFrame, kleur: Color3, merk: string, soort
 	-- Stoel voor de bestuurder, net achter het midden
 	local seat = Instance.new("Seat")
 	seat.Name = "Bestuurder"
-	seat.Size = Vector3.new(1.4, 0.3, 1.4)
+	seat.Size = Vector3.new(1, 0.3, 1)
 	seat.CFrame = cf * CFrame.new(Autos.Stoel(merk))
 	seat.Transparency = 1
 	seat.CanCollide = false
@@ -790,22 +790,50 @@ local function maakAuto(s: State, cf: CFrame, kleur: Color3, merk: string, soort
 		seat:Sit(hum)
 	end)
 
+	-- Benen van de bestuurder zijn onzichtbaar zolang hij rijdt (ze zitten in de auto en zouden
+	-- anders onder de auto uitsteken als hij dieper in zijn stoel zakt).
+	local verstopt: { [BasePart]: number } = {}
+	local function benenTerug()
+		for p, t in verstopt do
+			if p.Parent then
+				p.Transparency = t
+			end
+		end
+		table.clear(verstopt)
+	end
 	seat:GetPropertyChangedSignal("Occupant"):Connect(function()
 		local hum = seat.Occupant
 		if hum then
 			local driver = Players:GetPlayerFromCharacter(hum.Parent)
 			prompt.Enabled = false
-			-- Past de bestuurder? Steekt het hoofd door het dak, dan zakt hij dieper in zijn stoel.
-			task.delay(0.15, function()
-				local weld = seat:FindFirstChild("SeatWeld") :: Weld?
-				local head = hum.Parent and hum.Parent:FindFirstChild("Head") :: BasePart?
-				if not (weld and head and seat.Occupant == hum) then
-					return
+			benenTerug()
+			for _, p in hum.Parent:GetChildren() do
+				if p:IsA("BasePart") and (p.Name:find("Leg") or p.Name:find("Foot")) then
+					verstopt[p] = p.Transparency
+					p.Transparency = 1
 				end
-				local top = seat.CFrame:PointToObjectSpace(head.Position + Vector3.new(0, head.Size.Y / 2, 0)).Y
-				local dak = Autos.DakY(merk) - Autos.Stoel(merk).Y - 0.15
-				if top > dak then
-					weld.C0 = weld.C0 * CFrame.new(0, -(top - dak), 0)
+			end
+			-- Past de bestuurder? Steekt het hoofd door het dak, dan zakt hij dieper in zijn stoel.
+			-- We meten een paar keer (het zitten duurt even voordat het lichaam op zijn plek zit).
+			task.spawn(function()
+				local basisC0: CFrame? = nil
+				local omlaag = 0
+				for _ = 1, 12 do
+					task.wait(0.2)
+					if seat.Occupant ~= hum then
+						return
+					end
+					local weld = seat:FindFirstChild("SeatWeld") :: Weld?
+					local head = hum.Parent and hum.Parent:FindFirstChild("Head") :: BasePart?
+					if weld and head then
+						basisC0 = basisC0 or weld.C0
+						local top = seat.CFrame:PointToObjectSpace(head.Position + Vector3.new(0, head.Size.Y / 2, 0)).Y
+						local dak = Autos.DakY(merk) - Autos.Stoel(merk).Y - 0.2
+						if top > dak + 0.05 then
+							omlaag += top - dak
+							weld.C0 = (basisC0 :: CFrame) * CFrame.new(0, -omlaag, 0)
+						end
+					end
 				end
 			end)
 			root.Anchored = false
@@ -815,7 +843,8 @@ local function maakAuto(s: State, cf: CFrame, kleur: Color3, merk: string, soort
 				end)
 			end
 		else
-			-- Uitgestapt: rechtop zetten en vastzetten waar hij staat
+			-- Uitgestapt: benen weer zichtbaar, auto rechtop zetten en vastzetten waar hij staat
+			benenTerug()
 			local look = root.CFrame.LookVector
 			local pos = root.Position
 			root.Anchored = true
@@ -1269,7 +1298,15 @@ undoRoadsFn.OnServerInvoke = function(player)
 				removeRec(s, rec, true)
 				refund += Landschap.Kosten(rec.def, rec.gx, rec.gz)
 				removed += 1
-				if hadSpoor then
+				if rec.vervangen then
+					-- Deze weg verving een andere soort: die oude weg komt terug,
+					-- en het geld dat je daarvoor terugkreeg gaat er weer af.
+					local terug = addBuilding(s, rec.vervangen, rec.gx, rec.gz, true)
+					refund -= Landschap.Kosten(rec.vervangen, rec.gx, rec.gz)
+					if hadSpoor then
+						zetOverweg(s, terug, true)
+					end
+				elseif hadSpoor then
 					addBuilding(s, Config.ById.Rail, rec.gx, rec.gz, true) -- het spoor blijft liggen
 				end
 				x0, z0 = math.min(x0, rec.gx), math.min(z0, rec.gz)
@@ -1342,16 +1379,19 @@ roadsFn.OnServerInvoke = function(player, cells, roadId)
 		if type(cell) == "table" and isInt(cell[1]) and isInt(cell[2]) then
 			local gx, gz = cell[1], cell[2]
 			local cost = Landschap.Kosten(def, gx, gz)
-			if s.coins < cost then
+			-- Ligt er al een andere soort weg? Dan vervangen we die: je betaalt alleen het verschil.
+			-- (Die plek is al van jou en ligt goed, dus de nieuwe weg past daar altijd.)
+			local old = s.occ[key(gx, gz)]
+			local oldDef = old and old.def.isRoad and old.def ~= def and old.def or nil
+			local oldCost = oldDef and Landschap.Kosten(oldDef, gx, gz) or 0
+			if s.coins + oldCost < cost then
 				why = "Te weinig munten"
 				break
 			end
-			-- Ligt er al een andere soort weg? Dan vervangen we die (oude weg: geld terug).
-			local old = s.occ[key(gx, gz)]
 			local metSpoor = false
-			if old and old.def.isRoad and old.def ~= def then
+			if oldDef then
 				metSpoor = old.spoor == true -- een overweg blijft een overweg
-				s.coins += Landschap.Kosten(old.def, old.gx, old.gz)
+				s.coins += oldCost
 				removeRec(s, old, true)
 				replaced += 1
 			elseif old and old.def.isRail and Landschap.Soort(gx, gz) ~= "water" then
@@ -1360,13 +1400,25 @@ roadsFn.OnServerInvoke = function(player, cells, roadId)
 				removeRec(s, old, true)
 			end
 			local fits, reason = footprintOk(s, def, gx, gz)
+			if not fits and oldDef then
+				-- Toch niet gelukt: oude weg terugzetten en het geld weer afhalen
+				local terug = addBuilding(s, oldDef, gx, gz, true)
+				if metSpoor then
+					zetOverweg(s, terug, true)
+				end
+				s.coins -= oldCost
+				replaced -= 1
+			elseif not fits and metSpoor then
+				addBuilding(s, Config.ById.Rail, gx, gz, true) -- spoor terug
+			end
 			if fits then
 				s.coins -= cost
-				spent += cost
+				spent += cost - oldCost -- bij vervangen alleen het verschil
 				if cost ~= def.cost then
 					bridges += 1
 				end
 				local nieuw = addBuilding(s, def, gx, gz, true)
+				nieuw.vervangen = oldDef -- zodat rechts klikken de oude weg terugzet
 				if metSpoor then
 					zetOverweg(s, nieuw, true)
 				end
