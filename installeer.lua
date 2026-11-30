@@ -39,8 +39,8 @@ Config.Tiers = {
 	{ name = "Grote stad", pop = 400 },
 	{ name = "Metropool", pop = 1500 },
 	{ name = "Wereldstad", pop = 5000 },
-	{ name = "Megastad", pop = 20000 },
-	{ name = "Utopia", pop = 80000 },
+	{ name = "Megastad", pop = 15000 },
+	{ name = "Utopia", pop = 50000 },
 }
 
 -- tier = vanaf welk stadsniveau het gebouw te koop is.
@@ -49,6 +49,8 @@ Config.Categories = { "Wonen", "Winkels", "Eten", "Publiek", "Vrije tijd", "Indu
 
 -- 40 gebouwtypes x 25 uitvoeringen = 1000 gebouwen.
 -- { key, naam, categorie, cellen, hoogte, kosten, inkomen, inwoners, niveau, kleur, dak }
+-- Het inkomen hieronder bepaalt alleen of een soort iets sneller of trager terugverdient
+-- dan gemiddeld. Het echte inkomen volgt uit de prijs en Config.Payback (zie onder).
 local ARCHETYPES = {
 	{ "House", "Huisje", 1, { 1, 1 }, 6, 50, 1, 4, 1, { 252, 228, 150 }, { 205, 95, 65 } },
 	{ "Bungalow", "Bungalow", 1, { 1, 1 }, 5, 90, 2, 6, 1, { 200, 230, 200 }, { 150, 90, 70 } },
@@ -89,7 +91,7 @@ local ARCHETYPES = {
 	{ "Office", "Kantoor", 7, { 2, 2 }, 45, 6000, 180, 60, 4, { 120, 170, 225 }, { 80, 80, 100 } },
 	{ "Hotel", "Hotel", 7, { 2, 2 }, 36, 7500, 200, 100, 4, { 230, 170, 120 }, { 90, 60, 60 } },
 	{ "Skyscraper", "Wolkenkrabber", 7, { 2, 2 }, 90, 25000, 800, 200, 5, { 245, 205, 80 }, { 80, 80, 100 } },
-	{ "Radio", "Zendmast", 7, { 1, 1 }, 120, 30000, 900, 0, 5, { 235, 235, 235 }, nil },
+	{ "Radio", "Zendmast", 7, { 2, 2 }, 120, 30000, 900, 0, 5, { 235, 235, 235 }, nil },
 }
 
 -- { muurkleur, dakkleur }
@@ -129,6 +131,14 @@ Config.Variants = #ADJECTIVES
 
 local FLAT = { Park = true, Pool = true, Funfair = true }
 
+-- Terugverdientijd in seconden per stadsniveau: 90 s bij Gehucht, ongeveer 16 minuten bij Utopia.
+-- Hogere niveaus verdienen meer per vakje, maar het duurt langer voor ze zich terugbetalen.
+Config.PaybackStart = 90
+Config.PaybackGrowth = 1.4
+function Config.Payback(tier: number): number
+	return Config.PaybackStart * Config.PaybackGrowth ^ (tier - 1)
+end
+
 local function rgb(c)
 	return Color3.fromRGB(c[1], c[2], c[3])
 end
@@ -137,8 +147,12 @@ Config.Buildings = {}
 Config.ById = {}
 for a, row in ARCHETYPES do
 	local key, name, cat, cells, height, cost, income, pop, tier, body, roof = table.unpack(row)
+	-- Iets sneller of trager dan gemiddeld (40 s in de tabel), maar nooit veel.
+	local speed = math.clamp((cost / income) / 40, 0.85, 1.2)
 	for v = 0, Config.Variants - 1 do
 		local pal = PALETTES[(v * 5 + a * 3) % #PALETTES + 1]
+		local vTier = math.min(#Config.Tiers, tier + v // 6)
+		local vCost = math.floor(cost * 1.13 ^ v + 0.5)
 		local def = {
 			id = string.format("A%d_%d", a, v),
 			arch = key,
@@ -147,10 +161,10 @@ for a, row in ARCHETYPES do
 			cat = cat,
 			cells = cells,
 			height = FLAT[key] and height or math.floor(height * (1 + 0.045 * v) + 0.5),
-			cost = math.floor(cost * 1.13 ^ v + 0.5),
-			income = math.max(income == 0 and 0 or 1, math.floor(income * 1.12 ^ v + 0.5)),
+			cost = vCost,
+			income = math.max(1, math.floor(vCost / (Config.Payback(vTier) * speed) + 0.5)),
 			pop = math.floor(pop * 1.1 ^ v + 0.5),
-			tier = math.min(#Config.Tiers, tier + v // 6),
+			tier = vTier,
 			color = v == 0 and rgb(body) or rgb(pal[1]),
 			roof = roof and (v == 0 and rgb(roof) or rgb(pal[2])) or nil,
 		}
@@ -160,6 +174,106 @@ for a, row in ARCHETYPES do
 			Config.ById[key] = def -- korte alias voor oude opslag
 		end
 	end
+end
+
+-- Buren-bonus ---------------------------------------------------------------------
+-- Een gebouw verdient meer of minder afhankelijk van wat er naast staat.
+-- van = welk gebouw de bonus geeft, voor = welk gebouw de bonus krijgt.
+-- arch = gebouwsoort (key uit ARCHETYPES), cat = categorienummer, "alles" = elk gebouw.
+-- afstand = hoeveel vakjes tussen de gebouwen mag zitten (1 = ernaast, ook schuin).
+-- Elke regel telt maar één keer per gebouw, ook als er meer van zulke buren zijn.
+Config.NeighborRules = {
+	{ naam = "Parkje", van = { arch = { Park = true } }, voor = { cat = { [1] = true } }, bonus = 0.5, afstand = 1 },
+	{ naam = "Veel klanten", van = { arch = { Apartment = true, Tower = true } }, voor = { arch = { Bakery = true, Cafe = true } }, bonus = 0.3, afstand = 1 },
+	{ naam = "Industrie", van = { cat = { [6] = true } }, voor = { cat = { [1] = true } }, bonus = -0.25, afstand = 1 },
+	{ naam = "Kerkje", van = { arch = { Church = true } }, voor = { cat = { [1] = true } }, bonus = 0.15, afstand = 2 },
+	{ naam = "Politie", van = { arch = { Police = true } }, voor = "alles", bonus = 0.2, afstand = 2 },
+	{ naam = "Brandweer", van = { arch = { Firestation = true } }, voor = "alles", bonus = 0.2, afstand = 2 },
+}
+
+Config.NeighborMaxRange = 0
+for _, rule in Config.NeighborRules do
+	Config.NeighborMaxRange = math.max(Config.NeighborMaxRange, rule.afstand)
+end
+
+local function matches(sel, def): boolean
+	if sel == "alles" then
+		return true
+	end
+	return (sel.arch ~= nil and sel.arch[def.arch] == true) or (sel.cat ~= nil and sel.cat[def.cat] == true)
+end
+
+local function inside(def, gx: number, gz: number, x: number, z: number): boolean
+	return x >= gx and x < gx + def.cells[1] and z >= gz and z < gz + def.cells[2]
+end
+
+-- Zoekt het eerste gebouw rond een footprint dat aan check voldoet.
+-- lookup(x, z) geeft het gebouw op dat vakje: { def, gx, gz } of nil.
+local function findAround(def, gx: number, gz: number, range: number, lookup, check)
+	for x = gx - range, gx + def.cells[1] - 1 + range do
+		for z = gz - range, gz + def.cells[2] - 1 + range do
+			if not inside(def, gx, gz, x, z) then
+				local other = lookup(x, z)
+				if other and check(other) then
+					return other
+				end
+			end
+		end
+	end
+	return nil
+end
+
+-- Welke buren helpen of hinderen dit gebouw op deze plek?
+-- Geeft de vermenigvuldiger (1 = normaal, 1.5 = +50%) en een lijst { regel, bron }.
+function Config.NeighborEffects(def, gx: number, gz: number, lookup): (number, { any })
+	local found = {}
+	local sum = 0
+	for _, rule in Config.NeighborRules do
+		if matches(rule.voor, def) then
+			local src = findAround(def, gx, gz, rule.afstand, lookup, function(o)
+				return matches(rule.van, o.def)
+			end)
+			if src then
+				sum += rule.bonus
+				table.insert(found, { regel = rule, bron = src })
+			end
+		end
+	end
+	return math.max(0, 1 + sum), found
+end
+
+-- Welke bestaande gebouwen veranderen als je dit gebouw hier neerzet?
+-- Geeft een lijst { regel, doel } met alleen effecten die er nu nog niet zijn.
+function Config.NeighborTargets(def, gx: number, gz: number, lookup): { any }
+	local out = {}
+	local seen = {}
+	for _, rule in Config.NeighborRules do
+		if matches(rule.van, def) then
+			local r = rule.afstand
+			for x = gx - r, gx + def.cells[1] - 1 + r do
+				for z = gz - r, gz + def.cells[2] - 1 + r do
+					local t = not inside(def, gx, gz, x, z) and lookup(x, z)
+					if t and not seen[t] and matches(rule.voor, t.def) then
+						seen[t] = true
+						-- Heeft dit doel deze regel al van een ander gebouw?
+						local already = findAround(t.def, t.gx, t.gz, r, lookup, function(o)
+							return matches(rule.van, o.def)
+						end)
+						if not already then
+							table.insert(out, { regel = rule, doel = t })
+						end
+					end
+				end
+			end
+			seen = {}
+		end
+	end
+	return out
+end
+
+-- Inkomen met bonus, afgerond op 0,1 munt.
+function Config.BonusIncome(base: number, mult: number): number
+	return math.floor(base * mult * 10 + 0.5) / 10
 end
 
 function Config.GetTier(pop: number): number
@@ -174,7 +288,7 @@ end
 
 -- Prijs van het volgende stuk land, afhankelijk van hoeveel je er al hebt.
 function Config.ParcelCost(owned: number): number
-	return math.floor(150 * 1.18 ^ (owned - 1))
+	return math.floor(150 * 1.12 ^ (owned - 1))
 end
 
 function Config.ParcelName(px: number, pz: number): string
@@ -200,7 +314,6 @@ function Config.SnapCell(def, x: number, z: number): (number, number)
 end
 
 return Config
-
 ]==])
 
 put("Script", "Main", SSS, [==[
@@ -212,7 +325,14 @@ local DataStoreService = game:GetService("DataStoreService")
 local Lighting = game:GetService("Lighting")
 
 local Config = require(ReplicatedStorage.Shared.Config)
-local store = DataStoreService:GetDataStore("LoadenCityTycoonV2")
+-- In een niet-gepubliceerde place geeft GetDataStore een fout; dan spelen we zonder opslaan.
+local storeOk, store = pcall(function()
+	return DataStoreService:GetDataStore("LoadenCityTycoonV2")
+end)
+if not storeOk then
+	store = nil
+	warn("Opslaan staat uit (publiceer de place en zet API-toegang aan om op te slaan)")
+end
 
 -- Remotes -------------------------------------------------------------------
 local remotes = Instance.new("Folder")
@@ -287,7 +407,7 @@ type State = {
 	home: Vector3,
 	parcels: { [string]: Part },
 	parcelCount: number,
-	list: { any }, -- gebouwen: { id, gx, gz, def, model }
+	list: { any }, -- gebouwen: { id, gx, gz, def, model, income }
 	occ: { [string]: any }, -- vakje -> gebouw
 	cur: Instance,
 	lastAct: number,
@@ -295,6 +415,8 @@ type State = {
 	pop: number,
 	folder: Folder,
 	loaded: boolean,
+	notice: string?,
+	noticeUntil: number,
 }
 
 local states: { [Player]: State } = {}
@@ -306,7 +428,7 @@ local function key(a: number, b: number): string
 end
 
 local function isInt(n: any): boolean
-	return typeof(n) == "number" and n == math.floor(n) and math.abs(n) < 1000
+	return typeof(n) == "number" and n == math.floor(n) and math.abs(n) < 100000
 end
 
 local function claimParcel(player: Player, s: State, px: number, pz: number)
@@ -338,6 +460,7 @@ local function push(player: Player, s: State)
 		tier = Config.GetTier(s.pop),
 		parcelCount = s.parcelCount,
 		parcelCost = Config.ParcelCost(s.parcelCount),
+		notice = os.clock() < s.noticeUntil and s.notice or nil,
 	})
 end
 
@@ -407,6 +530,7 @@ local function buildModel(s: State, def, gx: number, gz: number)
 		end
 		return
 	elseif id == "Radio" then
+		P("Zendhuisje", w * 0.6, 5, d * 0.6, 0, 2.5, 0, rgb(200, 200, 205))
 		for i = 0, 5 do
 			local t = 3 - i * 0.3
 			P("Mast", t, h / 6, t, 0, h / 12 + i * h / 6, 0, i % 2 == 0 and rgb(220, 60, 60) or rgb(240, 240, 240))
@@ -585,29 +709,77 @@ local function buildModel(s: State, def, gx: number, gz: number)
 	end
 end
 
-local function addBuilding(s: State, def, gx: number, gz: number)
+-- Buren-bonus ---------------------------------------------------------------------
+local function updateRec(s: State, rec)
+	local mult = Config.NeighborEffects(rec.def, rec.gx, rec.gz, function(x, z)
+		return s.occ[key(x, z)]
+	end)
+	rec.income = Config.BonusIncome(rec.def.income, mult)
+	rec.model:SetAttribute("Bonus", mult)
+end
+
+local function sumIncome(s: State)
+	local total = 0
+	for _, rec in s.list do
+		total += rec.income
+	end
+	s.income = math.floor(total * 10 + 0.5) / 10
+end
+
+-- Alle gebouwen opnieuw uitrekenen (na het laden).
+local function recalc(s: State)
+	for _, rec in s.list do
+		updateRec(s, rec)
+	end
+	sumIncome(s)
+end
+
+-- Alleen de gebouwen rond een plek opnieuw uitrekenen (na bouwen of slopen).
+local function recalcNear(s: State, def, gx: number, gz: number)
+	local r = Config.NeighborMaxRange
+	local done = {}
+	for x = gx - r, gx + def.cells[1] - 1 + r do
+		for z = gz - r, gz + def.cells[2] - 1 + r do
+			local rec = s.occ[key(x, z)]
+			if rec and not done[rec] then
+				done[rec] = true
+				updateRec(s, rec)
+			end
+		end
+	end
+	sumIncome(s)
+end
+
+local function addBuilding(s: State, def, gx: number, gz: number, skipRecalc: boolean?)
 	local model = Instance.new("Model")
 	model.Name = def.name
+	-- De client gebruikt deze attributen om de buren-bonus vooraf te tonen
+	model:SetAttribute("BuildingId", def.id)
+	model:SetAttribute("GX", gx)
+	model:SetAttribute("GZ", gz)
 	model.Parent = s.folder
 	s.cur = model
 	buildModel(s, def, gx, gz)
 	s.cur = s.folder
 
-	local rec = { id = def.id, gx = gx, gz = gz, def = def, model = model }
+	local rec = { id = def.id, gx = gx, gz = gz, def = def, model = model, income = def.income }
 	for x = gx, gx + def.cells[1] - 1 do
 		for z = gz, gz + def.cells[2] - 1 do
 			s.occ[key(x, z)] = rec
 		end
 	end
-	s.income += def.income
 	s.pop += def.pop
 	table.insert(s.list, rec)
+	if not skipRecalc then
+		recalcNear(s, def, gx, gz)
+	end
+	return rec
 end
 
 -- Opslaan -----------------------------------------------------------------------
 local function save(player: Player)
 	local s = states[player]
-	if not s or not s.loaded then
+	if not s or not s.loaded or not store then
 		return
 	end
 	local parcelList = {}
@@ -636,6 +808,38 @@ local function slotParcel(slot: number): (number, number)
 	return (slot % 8) * Config.ParcelSpacing, math.floor(slot / 8) * Config.ParcelSpacing
 end
 
+-- Is dit stuk land (verschoven met dx, dz) nog van niemand?
+local function areaFree(list, dx: number, dz: number): boolean
+	for _, p in list do
+		if owners[Config.ParcelName(p[1] + dx, p[2] + dz)] then
+			return false
+		end
+	end
+	return true
+end
+
+-- Een startplek is vrij als de plek zelf en alles eromheen nog van niemand is.
+local function slotFree(slot: number): boolean
+	if usedSlots[slot] then
+		return false
+	end
+	local sx, sz = slotParcel(slot)
+	for ox = -1, 1 do
+		for oz = -1, 1 do
+			if owners[Config.ParcelName(sx + ox, sz + oz)] then
+				return false
+			end
+		end
+	end
+	return true
+end
+
+-- Korte melding voor de speler, een paar seconden lang meegestuurd met de status.
+local function notice(s: State, text: string)
+	s.notice = text
+	s.noticeUntil = os.clock() + 10
+end
+
 local function setup(player: Player)
 	local folder = Instance.new("Folder")
 	folder.Name = "Stad_" .. player.Name
@@ -655,27 +859,57 @@ local function setup(player: Player)
 		pop = 0,
 		folder = folder,
 		loaded = false,
+		notice = nil,
+		noticeUntil = 0,
 	}
 	states[player] = s
 
 	-- Opgeslagen voortgang laden
-	local ok, data = pcall(function()
-		return store:GetAsync(tostring(player.UserId))
-	end)
+	local ok, data = false, nil
+	if store then
+		ok, data = pcall(function()
+			return store:GetAsync(tostring(player.UserId))
+		end)
+	end
+	local saved = {}
 	if ok and typeof(data) == "table" then
 		s.coins = tonumber(data.coins) or s.coins
 		for _, p in data.parcels or {} do
-			local px, pz = p[1], p[2]
-			if isInt(px) and isInt(pz) and not owners[Config.ParcelName(px, pz)] then
-				claimParcel(player, s, px, pz)
+			if type(p) == "table" and isInt(p[1]) and isInt(p[2]) then
+				table.insert(saved, { p[1], p[2] })
 			end
 		end
 	end
 
-	-- Nieuwe speler (of kwijtgeraakt land): eigen startplek zoeken
+	-- Staat er iemand op je oude plek? Dan verhuist je hele stad naar een vrije plek.
+	-- Zo raak je nooit land of gebouwen kwijt.
+	local dx, dz = 0, 0
+	if #saved > 0 and not areaFree(saved, 0, 0) then
+		local ax, az = saved[1][1], saved[1][2]
+		local slot = 0
+		while true do
+			local sx, sz = slotParcel(slot)
+			if slotFree(slot) and areaFree(saved, sx - ax, sz - az) then
+				dx, dz = sx - ax, sz - az
+				break
+			end
+			slot += 1
+		end
+		usedSlots[slot] = true
+		s.slot = slot
+		notice(s, "Je oude plek was bezet. Je stad is verhuisd!")
+	end
+	for _, p in saved do
+		local px, pz = p[1] + dx, p[2] + dz
+		if not ownsParcel(s, px, pz) then
+			claimParcel(player, s, px, pz)
+		end
+	end
+
+	-- Nieuwe speler: eigen startplek zoeken
 	if s.parcelCount == 0 then
 		local slot = 0
-		while usedSlots[slot] or owners[Config.ParcelName(slotParcel(slot))] do
+		while not slotFree(slot) do
 			slot += 1
 		end
 		usedSlots[slot] = true
@@ -689,12 +923,24 @@ local function setup(player: Player)
 	end
 
 	if ok and typeof(data) == "table" then
+		local refund = 0
 		for _, b in data.buildings or {} do
 			local def = type(b) == "table" and Config.ById[b.id]
-			if def and isInt(b.gx) and isInt(b.gz) and footprintOk(s, def, b.gx, b.gz) then
-				addBuilding(s, def, b.gx, b.gz)
+			if def and isInt(b.gx) and isInt(b.gz) then
+				local gx, gz = b.gx + dx * Config.ParcelCells, b.gz + dz * Config.ParcelCells
+				if footprintOk(s, def, gx, gz) then
+					addBuilding(s, def, gx, gz, true)
+				else
+					-- Past niet meer (bijvoorbeeld omdat een gebouw groter is geworden): geld terug.
+					refund += def.cost
+				end
 			end
 		end
+		if refund > 0 then
+			s.coins += refund
+			notice(s, "Sommige gebouwen pasten niet meer. Je kreeg " .. refund .. " munten terug.")
+		end
+		recalc(s)
 	end
 	s.loaded = ok -- bij een DataStore-fout niet overschrijven
 
@@ -746,8 +992,15 @@ placeFn.OnServerInvoke = function(player, id, worldPos)
 		return false, why
 	end
 	s.coins -= def.cost
-	addBuilding(s, def, gx, gz)
+	local rec = addBuilding(s, def, gx, gz)
 	push(player, s)
+	local mult = rec.model:GetAttribute("Bonus") or 1
+	local pct = math.floor((mult - 1) * 100 + 0.5)
+	if pct > 0 then
+		return true, def.name .. " gebouwd! Buren-bonus +" .. pct .. "%"
+	elseif pct < 0 then
+		return true, def.name .. " gebouwd, maar buren kosten " .. pct .. "%"
+	end
 	return true, def.name .. " gebouwd!"
 end
 
@@ -770,12 +1023,12 @@ demolishFn.OnServerInvoke = function(player, worldPos)
 			s.occ[key(x, z)] = nil
 		end
 	end
-	s.income -= def.income
 	s.pop -= def.pop
 	local refund = math.floor(def.cost * 0.5)
 	s.coins += refund
 	rec.model:Destroy()
 	table.remove(s.list, table.find(s.list, rec))
+	recalcNear(s, def, rec.gx, rec.gz)
 	push(player, s)
 	return true, def.name .. " gesloopt (+" .. refund .. ")"
 end
@@ -816,7 +1069,7 @@ task.spawn(function()
 	while true do
 		task.wait(1)
 		for player, s in states do
-			s.coins += s.income
+			s.coins = math.floor((s.coins + s.income) * 10 + 0.5) / 10 -- inkomen kan 0,1 munt zijn
 			push(player, s) -- ook zonder inkomen: zo krijgt een nieuwe client altijd zijn status
 		end
 	end
@@ -860,7 +1113,6 @@ task.spawn(function()
 		end
 	end
 end)
-
 ]==])
 
 put("LocalScript", "Client", SPS, [==[
@@ -887,6 +1139,9 @@ local selected = nil
 local ghost: Part? = nil
 local buttons = {} -- knoppen van de getoonde categorie
 local activeCat = 1
+local infoGui: BillboardGui? = nil -- tekstje boven het spookgebouw (buren-bonus)
+local infoLabel: TextLabel? = nil
+local lastPreview = ""
 
 local function fmt(n: number): string
 	if n >= 1e9 then
@@ -895,6 +1150,8 @@ local function fmt(n: number): string
 		return string.format("%.1fM", n / 1e6)
 	elseif n >= 1e4 then
 		return string.format("%.1fK", n / 1e3)
+	elseif n < 100 and n ~= math.floor(n) then
+		return string.format("%.1f", n) -- bijv. 1.5 per seconde door buren-bonus
 	end
 	return tostring(math.floor(n))
 end
@@ -975,11 +1232,22 @@ local function showToast(text: string, good: boolean)
 	end)
 end
 
+-- Telefoon of tablet: kleiner menu, zodat je je stad nog ziet.
+local SMALL = UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
+local PANEL_H = SMALL and 168 or 236
+local BTN_W = SMALL and 120 or 150
+
 -- Onderpaneel: categorieen + lijst met gebouwen
-local bottom = panel(gui, UDim2.new(1, -24, 0, 236), UDim2.new(0, 12, 1, -248))
+local bottom = panel(gui, UDim2.new(1, -24, 0, PANEL_H), UDim2.new(0, 12, 1, -PANEL_H - 12))
+
+-- Knop om het menu in en uit te klappen
+local collapsed = false
+local foldButton = button(gui, UDim2.fromOffset(80, 30), "Verberg", INK)
+foldButton.AnchorPoint = Vector2.new(1, 1)
+foldButton.TextSize = 14
 
 local tabs = Instance.new("ScrollingFrame")
-tabs.Size = UDim2.new(1, -316, 0, 38)
+tabs.Size = UDim2.new(1, -(2 * BTN_W + 16), 0, 38)
 tabs.Position = UDim2.fromOffset(8, 8)
 tabs.BackgroundTransparency = 1
 tabs.BorderSizePixel = 0
@@ -993,10 +1261,10 @@ tabsLayout.FillDirection = Enum.FillDirection.Horizontal
 tabsLayout.Padding = UDim.new(0, 6)
 tabsLayout.Parent = tabs
 
-local landButton = button(bottom, UDim2.fromOffset(150, 38), "", Color3.fromRGB(150, 100, 40))
+local landButton = button(bottom, UDim2.fromOffset(BTN_W, 38), "", Color3.fromRGB(150, 100, 40))
 landButton.AnchorPoint = Vector2.new(1, 0)
-landButton.Position = UDim2.new(1, -168, 0, 8)
-local demoButton = button(bottom, UDim2.fromOffset(150, 38), "Slopen (50% terug)", Color3.fromRGB(190, 70, 60))
+landButton.Position = UDim2.new(1, -BTN_W - 18, 0, 8)
+local demoButton = button(bottom, UDim2.fromOffset(BTN_W, 38), "Slopen (50% terug)", Color3.fromRGB(190, 70, 60))
 demoButton.AnchorPoint = Vector2.new(1, 0)
 demoButton.Position = UDim2.new(1, -8, 0, 8)
 demoButton.TextSize = 13
@@ -1012,10 +1280,24 @@ grid.CanvasSize = UDim2.new()
 grid.ScrollBarThickness = 8
 grid.Parent = bottom
 local gridLayout = Instance.new("UIGridLayout")
-gridLayout.CellSize = UDim2.fromOffset(150, 74)
+gridLayout.CellSize = SMALL and UDim2.fromOffset(124, 58) or UDim2.fromOffset(150, 74)
 gridLayout.CellPadding = UDim2.fromOffset(8, 8)
 gridLayout.SortOrder = Enum.SortOrder.LayoutOrder
 gridLayout.Parent = grid
+
+local function layoutPanel()
+	local h = collapsed and 54 or PANEL_H
+	bottom.Size = UDim2.new(1, -24, 0, h)
+	bottom.Position = UDim2.new(0, 12, 1, -h - 12)
+	grid.Visible = not collapsed
+	foldButton.Text = collapsed and "Menu" or "Verberg"
+	foldButton.Position = UDim2.new(1, -12, 1, -h - 16)
+end
+foldButton.Activated:Connect(function()
+	collapsed = not collapsed
+	layoutPanel()
+end)
+layoutPanel()
 
 -- Gebouwen per categorie, gesorteerd op niveau en prijs
 local byCat = {}
@@ -1040,6 +1322,7 @@ local function clearGhost()
 		ghost:Destroy()
 		ghost = nil
 	end
+	infoGui, infoLabel, lastPreview = nil, nil, ""
 	mode, selected = nil, nil
 	mouse.TargetFilter = nil
 end
@@ -1145,7 +1428,7 @@ local function showCategory(i: number)
 end
 
 for i, name in Config.Categories do
-	local tb = button(tabs, UDim2.fromOffset(110, 36), string.format("%s (%d)", name, #byCat[i]), Color3.fromRGB(70, 130, 220))
+	local tb = button(tabs, UDim2.fromOffset(SMALL and 96 or 110, 36), string.format("%s (%d)", name, #byCat[i]), Color3.fromRGB(70, 130, 220))
 	tb.LayoutOrder = i
 	tb.Activated:Connect(function()
 		showCategory(i)
@@ -1154,9 +1437,14 @@ for i, name in Config.Categories do
 end
 showCategory(1)
 
-remotes.State.OnClientEvent:Connect(function(newState)
+local lastNotice = nil
+remotes:WaitForChild("State").OnClientEvent:Connect(function(newState)
 	state = newState
 	refreshUI()
+	if newState.notice and newState.notice ~= lastNotice then
+		showToast(newState.notice, true)
+	end
+	lastNotice = newState.notice
 end)
 
 -- Plaatsen, land kopen en slopen ------------------------------------------------------
@@ -1190,11 +1478,189 @@ end
 local GREEN = Color3.fromRGB(80, 255, 120)
 local RED = Color3.fromRGB(255, 80, 80)
 
+-- Waar wijst de speler naar? Met de muis is dat mouse.Hit, bij tikken een straal vanuit de camera.
+local lastTouch: Vector2? = nil
+local rayParams = RaycastParams.new()
+rayParams.FilterType = Enum.RaycastFilterType.Exclude
+
+local function worldAt(screenPos: Vector2): Vector3?
+	local cam = workspace.CurrentCamera
+	local ray = cam:ScreenPointToRay(screenPos.X, screenPos.Y)
+	local ignore = {}
+	if ghost then
+		table.insert(ignore, ghost)
+	end
+	if player.Character then
+		table.insert(ignore, player.Character)
+	end
+	rayParams.FilterDescendantsInstances = ignore
+	local hit = workspace:Raycast(ray.Origin, ray.Direction * 3000, rayParams)
+	return hit and hit.Position or nil
+end
+
+local function pointer(): Vector3?
+	if lastTouch then
+		return worldAt(lastTouch)
+	end
+	return mouse.Hit.Position
+end
+
+-- Buren-bonus vooraf tonen ----------------------------------------------------------
+-- We lezen de eigen gebouwen uit de wereld (attributen die de server zet).
+local occCache = nil
+local watchedFolder = nil
+
+local function myFolder()
+	local f = workspace:FindFirstChild("Stad_" .. player.Name)
+	if f and f ~= watchedFolder then
+		watchedFolder = f
+		occCache = nil
+		f.ChildAdded:Connect(function()
+			occCache = nil
+		end)
+		f.ChildRemoved:Connect(function()
+			occCache = nil
+		end)
+	end
+	return f
+end
+
+local function getOcc()
+	local f = myFolder()
+	if occCache then
+		return occCache
+	end
+	local occ = {}
+	if f then
+		for _, m in f:GetChildren() do
+			local def = Config.ById[m:GetAttribute("BuildingId") or ""]
+			local gx, gz = m:GetAttribute("GX"), m:GetAttribute("GZ")
+			if def and gx and gz then
+				local rec = { def = def, gx = gx, gz = gz, model = m }
+				for x = gx, gx + def.cells[1] - 1 do
+					for z = gz, gz + def.cells[2] - 1 do
+						occ[x .. "," .. z] = rec
+					end
+				end
+			end
+		end
+	end
+	occCache = occ
+	return occ
+end
+
+local function lookup(x: number, z: number)
+	return getOcc()[x .. "," .. z]
+end
+
+
+local function pctText(b: number): string
+	local pct = math.floor(b * 100 + 0.5)
+	return (pct >= 0 and "+" or "") .. pct .. "%"
+end
+
+local function clearHighlights()
+	if ghost then
+		for _, h in ghost:GetChildren() do
+			if h:IsA("Highlight") then
+				h:Destroy()
+			end
+		end
+	end
+end
+
+local function highlight(model: Instance, good: boolean)
+	if not ghost then
+		return
+	end
+	local h = Instance.new("Highlight")
+	h.Adornee = model
+	h.FillColor = good and GREEN or RED
+	h.OutlineColor = good and GREEN or RED
+	h.FillTransparency = 0.6
+	h.DepthMode = Enum.HighlightDepthMode.Occluded
+	h.Parent = ghost
+end
+
+local function updatePreview(def, gx: number, gz: number)
+	-- Alleen opnieuw rekenen als de plek verandert of er iets gebouwd/gesloopt is
+	local k = def.id .. ":" .. gx .. "," .. gz
+	if k == lastPreview and occCache then
+		return
+	end
+	if not infoGui and ghost then
+		local bg = Instance.new("BillboardGui")
+		bg.Size = UDim2.fromOffset(240, 90)
+		bg.AlwaysOnTop = true
+		bg.LightInfluence = 0
+		bg.Parent = ghost
+		local l = Instance.new("TextLabel")
+		l.Size = UDim2.fromScale(1, 1)
+		l.BackgroundTransparency = 1
+		l.Font = Enum.Font.FredokaOne
+		l.TextSize = 16
+		l.TextColor3 = Color3.new(1, 1, 1)
+		l.TextStrokeTransparency = 0
+		l.TextWrapped = true
+		l.TextYAlignment = Enum.TextYAlignment.Bottom
+		l.Parent = bg
+		infoGui, infoLabel = bg, l
+	end
+	if not (infoGui and infoLabel) then
+		return
+	end
+	infoGui.StudsOffset = Vector3.new(0, def.height / 2 + 4, 0)
+	clearHighlights()
+	getOcc()
+	lastPreview = k
+
+	local mult, found = Config.NeighborEffects(def, gx, gz, lookup)
+	local lines = {}
+	local shown = 0
+	for _, f in found do
+		table.insert(lines, pctText(f.regel.bonus) .. " " .. f.regel.naam)
+		if shown < 15 then
+			highlight(f.bron.model, f.regel.bonus > 0)
+			shown += 1
+		end
+	end
+	local helps, hurts = 0, 0
+	for _, t in Config.NeighborTargets(def, gx, gz, lookup) do
+		if t.regel.bonus > 0 then
+			helps += 1
+		else
+			hurts += 1
+		end
+		if shown < 25 then
+			highlight(t.doel.model, t.regel.bonus > 0)
+			shown += 1
+		end
+	end
+	if helps > 0 then
+		table.insert(lines, "Helpt " .. helps .. " buur" .. (helps > 1 and "gebouwen" or "gebouw"))
+	end
+	if hurts > 0 then
+		table.insert(lines, "Hindert " .. hurts .. " buur" .. (hurts > 1 and "gebouwen" or "gebouw"))
+	end
+	if #lines == 0 then
+		infoLabel.Text = ""
+		return
+	end
+	if def.income > 0 and #found > 0 then
+		table.insert(lines, 1, "Inkomen " .. pctText(mult - 1) .. " (+" .. fmt(Config.BonusIncome(def.income, mult)) .. "/s)")
+	end
+	infoLabel.Text = table.concat(lines, "\n")
+	infoLabel.TextColor3 = mult > 1 and GREEN or (mult < 1 and RED or Color3.new(1, 1, 1))
+end
+
 RunService.RenderStepped:Connect(function()
 	if not (ghost and state) then
 		return
 	end
-	local p = mouse.Hit.Position
+	local p = pointer()
+	if not p then
+		return
+	end
 	local cs = Config.CellSize
 	if mode == "land" then
 		local px, pz = Config.SnapParcel(p.X), Config.SnapParcel(p.Z)
@@ -1205,12 +1671,31 @@ RunService.RenderStepped:Connect(function()
 		local gx, gz = Config.SnapCell(def, p.X, p.Z)
 		ghost.Position = Vector3.new((gx + def.cells[1] / 2) * cs, def.height / 2 + 0.2, (gz + def.cells[2] / 2) * cs)
 		ghost.Color = (footprintOwned(def, gx, gz) and state.coins >= def.cost) and GREEN or RED
+		updatePreview(def, gx, gz)
 	elseif mode == "demolish" then
 		local gx, gz = math.floor(p.X / cs), math.floor(p.Z / cs)
 		ghost.Position = Vector3.new((gx + 0.5) * cs, 3.2, (gz + 0.5) * cs)
 		ghost.Color = Color3.fromRGB(255, 160, 40)
 	end
 end)
+
+local function act(p: Vector3)
+	local ok, msg
+	if mode == "land" then
+		ok, msg = remotes:WaitForChild("Buy"):InvokeServer(Config.SnapParcel(p.X), Config.SnapParcel(p.Z))
+	elseif mode == "build" and selected then
+		ok, msg = remotes:WaitForChild("Place"):InvokeServer(selected.id, p)
+	elseif mode == "demolish" then
+		ok, msg = remotes:WaitForChild("Demolish"):InvokeServer(p)
+	end
+	if msg then
+		showToast(msg, ok)
+	end
+end
+
+-- Tikken: alleen een korte tik telt, slepen is de camera draaien.
+local touchStart: Vector2? = nil
+local touchTime = 0
 
 UserInputService.InputBegan:Connect(function(input, processed)
 	if processed or not state then
@@ -1219,21 +1704,36 @@ UserInputService.InputBegan:Connect(function(input, processed)
 	if input.KeyCode == Enum.KeyCode.Q or input.KeyCode == Enum.KeyCode.X then
 		clearGhost()
 	elseif input.UserInputType == Enum.UserInputType.MouseButton1 and mode then
-		local p = mouse.Hit.Position
-		local ok, msg
-		if mode == "land" then
-			ok, msg = remotes.Buy:InvokeServer(Config.SnapParcel(p.X), Config.SnapParcel(p.Z))
-		elseif mode == "build" and selected then
-			ok, msg = remotes.Place:InvokeServer(selected.id, p)
-		elseif mode == "demolish" then
-			ok, msg = remotes.Demolish:InvokeServer(p)
-		end
-		if msg then
-			showToast(msg, ok)
-		end
+		lastTouch = nil
+		act(mouse.Hit.Position)
+	elseif input.UserInputType == Enum.UserInputType.Touch then
+		touchStart = Vector2.new(input.Position.X, input.Position.Y)
+		touchTime = os.clock()
 	end
 end)
 
+UserInputService.InputEnded:Connect(function(input, processed)
+	if input.UserInputType ~= Enum.UserInputType.Touch or not touchStart then
+		return
+	end
+	local pos = Vector2.new(input.Position.X, input.Position.Y)
+	local isTap = (pos - touchStart).Magnitude < 12 and os.clock() - touchTime < 0.5
+	touchStart = nil
+	if processed or not isTap or not (state and mode) then
+		return
+	end
+	lastTouch = pos
+	local p = worldAt(pos)
+	if p then
+		act(p)
+	end
+end)
+
+UserInputService.InputChanged:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseMovement then
+		lastTouch = nil
+	end
+end)
 ]==])
 
 local base = workspace:FindFirstChild("Baseplate")

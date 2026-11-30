@@ -154,6 +154,106 @@ for a, row in ARCHETYPES do
 	end
 end
 
+-- Buren-bonus ---------------------------------------------------------------------
+-- Een gebouw verdient meer of minder afhankelijk van wat er naast staat.
+-- van = welk gebouw de bonus geeft, voor = welk gebouw de bonus krijgt.
+-- arch = gebouwsoort (key uit ARCHETYPES), cat = categorienummer, "alles" = elk gebouw.
+-- afstand = hoeveel vakjes tussen de gebouwen mag zitten (1 = ernaast, ook schuin).
+-- Elke regel telt maar één keer per gebouw, ook als er meer van zulke buren zijn.
+Config.NeighborRules = {
+	{ naam = "Parkje", van = { arch = { Park = true } }, voor = { cat = { [1] = true } }, bonus = 0.5, afstand = 1 },
+	{ naam = "Veel klanten", van = { arch = { Apartment = true, Tower = true } }, voor = { arch = { Bakery = true, Cafe = true } }, bonus = 0.3, afstand = 1 },
+	{ naam = "Industrie", van = { cat = { [6] = true } }, voor = { cat = { [1] = true } }, bonus = -0.25, afstand = 1 },
+	{ naam = "Kerkje", van = { arch = { Church = true } }, voor = { cat = { [1] = true } }, bonus = 0.15, afstand = 2 },
+	{ naam = "Politie", van = { arch = { Police = true } }, voor = "alles", bonus = 0.2, afstand = 2 },
+	{ naam = "Brandweer", van = { arch = { Firestation = true } }, voor = "alles", bonus = 0.2, afstand = 2 },
+}
+
+Config.NeighborMaxRange = 0
+for _, rule in Config.NeighborRules do
+	Config.NeighborMaxRange = math.max(Config.NeighborMaxRange, rule.afstand)
+end
+
+local function matches(sel, def): boolean
+	if sel == "alles" then
+		return true
+	end
+	return (sel.arch ~= nil and sel.arch[def.arch] == true) or (sel.cat ~= nil and sel.cat[def.cat] == true)
+end
+
+local function inside(def, gx: number, gz: number, x: number, z: number): boolean
+	return x >= gx and x < gx + def.cells[1] and z >= gz and z < gz + def.cells[2]
+end
+
+-- Zoekt het eerste gebouw rond een footprint dat aan check voldoet.
+-- lookup(x, z) geeft het gebouw op dat vakje: { def, gx, gz } of nil.
+local function findAround(def, gx: number, gz: number, range: number, lookup, check)
+	for x = gx - range, gx + def.cells[1] - 1 + range do
+		for z = gz - range, gz + def.cells[2] - 1 + range do
+			if not inside(def, gx, gz, x, z) then
+				local other = lookup(x, z)
+				if other and check(other) then
+					return other
+				end
+			end
+		end
+	end
+	return nil
+end
+
+-- Welke buren helpen of hinderen dit gebouw op deze plek?
+-- Geeft de vermenigvuldiger (1 = normaal, 1.5 = +50%) en een lijst { regel, bron }.
+function Config.NeighborEffects(def, gx: number, gz: number, lookup): (number, { any })
+	local found = {}
+	local sum = 0
+	for _, rule in Config.NeighborRules do
+		if matches(rule.voor, def) then
+			local src = findAround(def, gx, gz, rule.afstand, lookup, function(o)
+				return matches(rule.van, o.def)
+			end)
+			if src then
+				sum += rule.bonus
+				table.insert(found, { regel = rule, bron = src })
+			end
+		end
+	end
+	return math.max(0, 1 + sum), found
+end
+
+-- Welke bestaande gebouwen veranderen als je dit gebouw hier neerzet?
+-- Geeft een lijst { regel, doel } met alleen effecten die er nu nog niet zijn.
+function Config.NeighborTargets(def, gx: number, gz: number, lookup): { any }
+	local out = {}
+	local seen = {}
+	for _, rule in Config.NeighborRules do
+		if matches(rule.van, def) then
+			local r = rule.afstand
+			for x = gx - r, gx + def.cells[1] - 1 + r do
+				for z = gz - r, gz + def.cells[2] - 1 + r do
+					local t = not inside(def, gx, gz, x, z) and lookup(x, z)
+					if t and not seen[t] and matches(rule.voor, t.def) then
+						seen[t] = true
+						-- Heeft dit doel deze regel al van een ander gebouw?
+						local already = findAround(t.def, t.gx, t.gz, r, lookup, function(o)
+							return matches(rule.van, o.def)
+						end)
+						if not already then
+							table.insert(out, { regel = rule, doel = t })
+						end
+					end
+				end
+			end
+			seen = {}
+		end
+	end
+	return out
+end
+
+-- Inkomen met bonus, afgerond op 0,1 munt.
+function Config.BonusIncome(base: number, mult: number): number
+	return math.floor(base * mult * 10 + 0.5) / 10
+end
+
 function Config.GetTier(pop: number): number
 	local tier = 1
 	for i, t in Config.Tiers do
