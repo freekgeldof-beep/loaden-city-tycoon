@@ -204,21 +204,37 @@ local function extra(def)
 	end
 end
 
-extra({
-	id = "Road",
-	arch = "Road",
-	variant = 0,
-	name = "Weg",
-	cat = Config.CatRoads,
-	cells = { 1, 1 },
-	height = 0.4,
-	cost = 10,
-	income = 0,
-	pop = 0,
-	tier = 1,
-	color = rgb({ 70, 70, 78 }),
-	isRoad = true,
-})
+-- Soorten wegen. Ze sluiten allemaal op elkaar aan; alleen het uiterlijk en de buren-bonus verschillen.
+-- De gewone straat houdt id "Road", zodat oude opgeslagen steden blijven werken.
+-- { id, naam, kosten, niveau, stijl, uitleg }
+local ROADS = {
+	{ "Road_Zand", "Zandpad", 4, 1, "zand", "Goedkoop, zonder stoep" },
+	{ "Road", "Straat", 10, 1, "straat", "Stoep, zebrapad, stoplicht" },
+	{ "Road_Klinker", "Dorpsstraat", 15, 1, "klinker", "Rode klinkers, gezellig" },
+	{ "Road_Laan", "Laan met bomen", 30, 2, "laan", "Woning ernaast +10%, rotonde" },
+	{ "Road_Snelweg", "Snelweg", 45, 3, "snelweg", "Winkels/kantoor +15%, huizen -15%" },
+}
+for _, r in ROADS do
+	local id, name, cost, tier, stijl, desc = table.unpack(r)
+	extra({
+		id = id,
+		arch = id,
+		variant = 0,
+		name = name,
+		desc = desc,
+		cat = Config.CatRoads,
+		cells = { 1, 1 },
+		height = 0.4,
+		cost = cost,
+		income = 0,
+		pop = 0,
+		tier = tier,
+		color = rgb({ 70, 70, 78 }),
+		isRoad = true,
+		roadStyle = stijl,
+		roadRange = stijl == "snelweg" and 2 or 1, -- tot hoever een nieuwe weg buren beinvloedt
+	})
+end
 
 -- { key, naam, cellen, hoogte, kosten, stroom, niveau, kleur }
 local PLANTS = {
@@ -282,6 +298,23 @@ function Config.HasRoad(def, gx: number, gz: number, isRoad): boolean
 	return false
 end
 
+-- Stoplichten ------------------------------------------------------------------------
+-- Alle stoplichten volgen dezelfde klok (servertijd), elk kruispunt met een eigen verschuiving.
+-- Eerst groen voor verkeer langs X (oost-west), dan voor verkeer langs Z (noord-zuid).
+Config.StoplichtCyclus = 16
+function Config.Stoplicht(t: number, gx: number, gz: number, as: string): string
+	local f = (t + (gx * 7 + gz * 13) % Config.StoplichtCyclus) % Config.StoplichtCyclus
+	if as == "z" then
+		f = (f + Config.StoplichtCyclus / 2) % Config.StoplichtCyclus
+	end
+	if f < 6 then
+		return "groen"
+	elseif f < 7.5 then
+		return "oranje"
+	end
+	return "rood"
+end
+
 -- Vermenigvuldiger voor gebouwen die stroom gebruiken: 1,5 bij genoeg stroom,
 -- minder als er te weinig is (bij helemaal geen stroom 1, dus nooit minder dan normaal).
 function Config.StroomFactor(supply: number, demand: number): number
@@ -310,6 +343,10 @@ Config.NeighborRules = {
 	{ naam = "Uitgaan", van = { cat = { [5] = true }, niet = { Park = true } }, voor = WONEN, bonus = 0.15, afstand = 4, voorziening = true },
 	{ naam = "Winkels", van = { cat = { [2] = true, [3] = true } }, voor = WONEN, bonus = 0.15, afstand = 3, voorziening = true },
 	{ naam = "Vieze lucht", van = { arch = { Coal = true } }, voor = WONEN, bonus = -0.3, afstand = 3 },
+	-- Soorten wegen
+	{ naam = "Mooie laan", van = { arch = { Road_Laan = true } }, voor = WONEN, bonus = 0.1, afstand = 1 },
+	{ naam = "Lawaai snelweg", van = { arch = { Road_Snelweg = true } }, voor = WONEN, bonus = -0.15, afstand = 1 },
+	{ naam = "Snelweg dichtbij", van = { arch = { Road_Snelweg = true } }, voor = { cat = { [2] = true, [3] = true, [6] = true, [7] = true } }, bonus = 0.15, afstand = 2 },
 }
 
 Config.NeighborMaxRange = 0
@@ -3429,50 +3466,159 @@ local STOEP = rgb(200, 200, 195)
 local BRUG = rgb(215, 205, 190)
 local LEUNING = rgb(230, 90, 60)
 
--- Een weg ziet er anders uit afhankelijk van de wegen ernaast:
--- witte streepjes naar elke aansluitende weg, een stoep aan de andere kanten.
+-- Een weg ziet er anders uit afhankelijk van de soort en van de wegen ernaast:
+-- streepjes naar elke aansluitende weg, stoep of berm aan de andere kanten,
+-- stoepbochtjes, zebrapaden en stoplichten bij kruispunten, en een rotonde op een laan.
+local WIT = rgb(250, 250, 250)
+local GEEL = rgb(255, 217, 15) -- Simpsons-geel
+local STIJL = {
+	straat = { asfalt = ASFALT, mat = Enum.Material.Asphalt, rand = "stoep", streep = WIT },
+	zand = { asfalt = rgb(214, 180, 120), mat = Enum.Material.Sand, rand = "gras" },
+	klinker = { asfalt = rgb(185, 95, 70), mat = Enum.Material.Brick, rand = "stoep" },
+	laan = { asfalt = ASFALT, mat = Enum.Material.Asphalt, rand = "bomen", streep = WIT },
+	snelweg = { asfalt = rgb(52, 52, 60), mat = Enum.Material.Asphalt, rand = "vangrail", streep = GEEL },
+}
+
+local function deco(part: Part): Part
+	part.CanCollide = false -- auto's en spelers rijden/lopen er gewoon overheen
+	return part
+end
+
 local function drawRoad(s: State, rec)
 	local model = rec.model
 	model:ClearAllChildren()
+	model:SetAttribute("Stoplicht", nil)
 	local cs = Config.CellSize
 	local c = Vector3.new((rec.gx + 0.5) * cs, 0, (rec.gz + 0.5) * cs)
 	local prev = s.cur
 	s.cur = model
+	local st = STIJL[rec.def.roadStyle or "straat"] or STIJL.straat
 	local brug = Landschap.Soort(rec.gx, rec.gz) == "water"
-	add(s, "Asfalt", Vector3.new(cs, 0.4, cs), c + Vector3.new(0, 0.4, 0), ASFALT, Enum.Material.Asphalt)
+	local function A(name, size, off, color, mat, shape): Part
+		return add(s, name, size, c + off, color, mat, shape)
+	end
+	A("Asfalt", Vector3.new(cs, 0.4, cs), Vector3.new(0, 0.4, 0), st.asfalt, st.mat)
 	if brug then
 		-- Brug: dik dek met een pijler tot in de rivierbodem
-		add(s, "Brugdek", Vector3.new(cs, 1, cs), c + Vector3.new(0, -0.3, 0), BRUG, Enum.Material.Concrete)
-		local pijler = add(s, "Pijler", Vector3.new(11, 2.2, 2.2), c + Vector3.new(0, -6.3, 0), BRUG, Enum.Material.Concrete, Enum.PartType.Cylinder)
+		A("Brugdek", Vector3.new(cs, 1, cs), Vector3.new(0, -0.3, 0), BRUG, Enum.Material.Concrete)
+		local pijler = A("Pijler", Vector3.new(11, 2.2, 2.2), Vector3.new(0, -6.3, 0), BRUG, Enum.Material.Concrete, Enum.PartType.Cylinder)
 		pijler.Orientation = Vector3.new(0, 0, 90)
 	end
+	local road = {}
 	local links = 0
-	for _, dir in DIRS do
-		local dx, dz = dir[1], dir[2]
-		if isRoadAt(s, rec.gx + dx, rec.gz + dz) then
+	for i, dir in DIRS do
+		road[i] = isRoadAt(s, rec.gx + dir[1], rec.gz + dir[2])
+		if road[i] then
 			links += 1
-			local size = dx ~= 0 and Vector3.new(2.2, 0.1, 0.4) or Vector3.new(0.4, 0.1, 2.2)
-			add(s, "Streep", size, c + Vector3.new(dx * 2.4, 0.65, dz * 2.4), rgb(250, 250, 250))
+		end
+	end
+	local kruis = links >= 3
+
+	for i, dir in DIRS do
+		local dx, dz = dir[1], dir[2]
+		local alongX = dx ~= 0
+		if road[i] then
+			if st.streep and not kruis then
+				local size = alongX and Vector3.new(2.2, 0.1, 0.4) or Vector3.new(0.4, 0.1, 2.2)
+				if rec.def.roadStyle == "snelweg" then
+					-- dubbele gele middenstreep en witte rijstrookstrepen
+					for _, o in { -0.35, 0.35 } do
+						local sz = alongX and Vector3.new(cs / 2, 0.1, 0.25) or Vector3.new(0.25, 0.1, cs / 2)
+						deco(A("Middenstreep", sz, Vector3.new(dx * cs / 4 + (alongX and 0 or o), 0.65, dz * cs / 4 + (alongX and o or 0)), GEEL))
+					end
+					for _, o in { -2.6, 2.6 } do
+						deco(A("Streep", size, Vector3.new(dx * 2.4 + (alongX and 0 or o), 0.65, dz * 2.4 + (alongX and o or 0)), WIT))
+					end
+				else
+					deco(A("Streep", size, Vector3.new(dx * 2.4, 0.65, dz * 2.4), st.streep))
+				end
+			elseif kruis and rec.def.roadStyle ~= "zand" then
+				-- Zebrapad over elke arm van het kruispunt
+				for z = -2, 2 do
+					local size = alongX and Vector3.new(1.4, 0.1, 0.7) or Vector3.new(0.7, 0.1, 1.4)
+					local off = alongX and Vector3.new(dx * 3.1, 0.65, z * 1.3) or Vector3.new(z * 1.3, 0.65, dz * 3.1)
+					deco(A("Zebra", size, off, WIT))
+				end
+			end
 		elseif brug then
 			-- Leuning aan de kant van het water
 			local side = c + Vector3.new(dx * (cs / 2 - 0.3), 0, dz * (cs / 2 - 0.3))
-			local along = dx ~= 0 and Vector3.new(0.4, 0.3, cs) or Vector3.new(cs, 0.3, 0.4)
-			add(s, "Rand", dx ~= 0 and Vector3.new(0.6, 0.4, cs) or Vector3.new(cs, 0.4, 0.6), side + Vector3.new(0, 0.8, 0), BRUG, Enum.Material.Concrete)
+			local along = alongX and Vector3.new(0.4, 0.3, cs) or Vector3.new(cs, 0.3, 0.4)
+			add(s, "Rand", alongX and Vector3.new(0.6, 0.4, cs) or Vector3.new(cs, 0.4, 0.6), side + Vector3.new(0, 0.8, 0), BRUG, Enum.Material.Concrete)
 			add(s, "Leuning", along, side + Vector3.new(0, 2.2, 0), LEUNING, Enum.Material.Metal)
 			for _, t in { -1, 1 } do
-				local post = dx ~= 0 and Vector3.new(0, 0, t * (cs / 2 - 0.3)) or Vector3.new(t * (cs / 2 - 0.3), 0, 0)
+				local post = alongX and Vector3.new(0, 0, t * (cs / 2 - 0.3)) or Vector3.new(t * (cs / 2 - 0.3), 0, 0)
 				add(s, "Paaltje", Vector3.new(0.3, 1.4, 0.3), side + post + Vector3.new(0, 1.5, 0), LEUNING, Enum.Material.Metal)
 			end
 		else
-			local size = dx ~= 0 and Vector3.new(1.2, 0.3, cs) or Vector3.new(cs, 0.3, 1.2)
-			add(s, "Stoep", size, c + Vector3.new(dx * (cs / 2 - 0.6), 0.75, dz * (cs / 2 - 0.6)), STOEP, Enum.Material.Concrete)
+			local edge = Vector3.new(dx * (cs / 2 - 0.6), 0, dz * (cs / 2 - 0.6))
+			local strip = alongX and Vector3.new(1.2, 0.3, cs) or Vector3.new(cs, 0.3, 1.2)
+			if st.rand == "stoep" then
+				A("Stoep", strip, edge + Vector3.new(0, 0.75, 0), STOEP, Enum.Material.Concrete)
+			elseif st.rand == "gras" then
+				-- Zandpad: plukjes gras langs de kant
+				for t = -1, 1 do
+					local o = alongX and Vector3.new(0, 0, t * 2.6) or Vector3.new(t * 2.6, 0, 0)
+					deco(A("Gras", Vector3.new(1.1, 1.1, 1.1), edge + o + Vector3.new(0, 0.7, 0), rgb(110, 185, 70), Enum.Material.Grass, Enum.PartType.Ball))
+				end
+			elseif st.rand == "bomen" then
+				-- Laan: groene berm met een rond cartoonboompje
+				A("Berm", alongX and Vector3.new(1.6, 0.3, cs) or Vector3.new(cs, 0.3, 1.6), Vector3.new(dx * (cs / 2 - 0.8), 0.75, dz * (cs / 2 - 0.8)), rgb(120, 200, 80), Enum.Material.Grass)
+				local b = Vector3.new(dx * (cs / 2 - 0.8), 0, dz * (cs / 2 - 0.8))
+				A("Stam", Vector3.new(0.5, 3, 0.5), b + Vector3.new(0, 2.3, 0), rgb(130, 85, 50), Enum.Material.Wood)
+				A("Kruin", Vector3.new(3, 3, 3), b + Vector3.new(0, 4.6, 0), rgb(70, 170, 70), Enum.Material.Grass, Enum.PartType.Ball)
+				A("Kruin", Vector3.new(2, 2, 2), b + Vector3.new(0.5, 5.8, 0.3), rgb(95, 195, 85), Enum.Material.Grass, Enum.PartType.Ball)
+			elseif st.rand == "vangrail" then
+				local side = Vector3.new(dx * (cs / 2 - 0.4), 0, dz * (cs / 2 - 0.4))
+				A("Vangrail", alongX and Vector3.new(0.3, 0.6, cs) or Vector3.new(cs, 0.6, 0.3), side + Vector3.new(0, 1.4, 0), rgb(200, 205, 215), Enum.Material.Metal)
+				for _, t in { -1, 1 } do
+					local post = alongX and Vector3.new(0, 0, t * 2.5) or Vector3.new(t * 2.5, 0, 0)
+					A("Paaltje", Vector3.new(0.3, 1.2, 0.3), side + post + Vector3.new(0, 1, 0), rgb(150, 150, 160), Enum.Material.Metal)
+				end
+			end
 		end
 	end
-	if links >= 3 then
-		-- Kruispunt: geen streep in het midden, wel een zebrapad-gevoel met een lichte tegel
-		add(s, "Kruispunt", Vector3.new(2, 0.1, 2), c + Vector3.new(0, 0.65, 0), rgb(110, 110, 118))
-	elseif links > 0 then
-		add(s, "Streep", Vector3.new(0.4, 0.1, 0.4), c + Vector3.new(0, 0.65, 0), rgb(250, 250, 250))
+
+	-- Stoepbochtjes: in elke hoek tussen twee aansluitende wegen een klein stukje stoep
+	if not brug and (st.rand == "stoep" or st.rand == "bomen") then
+		for _, q in { { 1, 3, 1, 1 }, { 1, 4, 1, -1 }, { 2, 3, -1, 1 }, { 2, 4, -1, -1 } } do
+			if road[q[1]] and road[q[2]] then
+				deco(A("Hoekje", Vector3.new(1.2, 0.3, 1.2), Vector3.new(q[3] * (cs / 2 - 0.6), 0.75, q[4] * (cs / 2 - 0.6)), STOEP, Enum.Material.Concrete))
+			end
+		end
+	end
+
+	if kruis and not brug then
+		if rec.def.roadStyle == "laan" and links == 4 then
+			-- Mini-rotonde: wit rondje met een bloemetje (auto's rijden eromheen)
+			local r = deco(A("Rotonde", Vector3.new(0.25, 2.6, 2.6), Vector3.new(0, 0.7, 0), WIT, nil, Enum.PartType.Cylinder))
+			r.Orientation = Vector3.new(0, 0, 90)
+			local g = deco(A("Rotondegras", Vector3.new(0.3, 1.9, 1.9), Vector3.new(0, 0.75, 0), rgb(120, 200, 80), Enum.Material.Grass, Enum.PartType.Cylinder))
+			g.Orientation = Vector3.new(0, 0, 90)
+			deco(A("Bloem", Vector3.new(0.8, 0.8, 0.8), Vector3.new(0, 1.2, 0), rgb(255, 110, 170), nil, Enum.PartType.Ball))
+		elseif rec.def.roadStyle == "straat" or rec.def.roadStyle == "klinker" then
+			-- Echt werkend stoplicht (cartoon: gele kasten). Auto's stoppen bij rood en oranje.
+			-- Twee kasten op een paal: een voor verkeer langs X, een voor verkeer langs Z.
+			-- De lampen gaan aan en uit op het scherm van de speler (Verkeer-script).
+			model:SetAttribute("Stoplicht", true)
+			local hoek = Vector3.new(cs / 2 - 0.6, 0, -(cs / 2 - 0.6))
+			A("Paal", Vector3.new(0.35, 6, 0.35), hoek + Vector3.new(0, 3.7, 0), rgb(90, 90, 100), Enum.Material.Metal)
+			local lampen = { { "rood", rgb(255, 60, 50) }, { "oranje", rgb(255, 170, 40) }, { "groen", rgb(80, 230, 90) } }
+			for _, as in { "x", "z" } do
+				-- De kast kijkt naar het verkeer dat aankomt: X-kast naar -X, Z-kast naar +Z (naar de weg toe)
+				local voor = as == "x" and Vector3.new(-1, 0, 0) or Vector3.new(0, 0, 1)
+				local kast = hoek + voor * 0.55 + Vector3.new(0, 6.4, 0)
+				A("Kast", as == "x" and Vector3.new(0.8, 2.7, 1) or Vector3.new(1, 2.7, 0.8), kast, GEEL)
+				for i, l in lampen do
+					local lamp = A("Lamp", Vector3.new(0.6, 0.6, 0.6), kast + voor * 0.45 + Vector3.new(0, 1.65 - i * 0.8, 0), l[2], Enum.Material.Neon, Enum.PartType.Ball)
+					lamp:SetAttribute("As", as)
+					lamp:SetAttribute("Kleur", l[1])
+					lamp.Transparency = l[1] == "rood" and 0 or 0.6
+				end
+			end
+		end
+	elseif links > 0 and st.streep and rec.def.roadStyle ~= "snelweg" then
+		deco(A("Streep", Vector3.new(0.4, 0.1, 0.4), Vector3.new(0, 0.65, 0), st.streep))
 	end
 	s.cur = prev
 end
@@ -3637,7 +3783,7 @@ end
 -- Alleen de gebouwen rond een plek opnieuw uitrekenen (na bouwen of slopen).
 -- Een weg verandert alleen iets voor gebouwen er direct naast, dus dan is range 1 genoeg.
 local function recalcNear(s: State, def, gx: number, gz: number, range: number?)
-	local r = range or (def.isRoad and 1 or Config.NeighborMaxRange)
+	local r = range or (def.isRoad and (def.roadRange or 1) or Config.NeighborMaxRange)
 	local done = {}
 	for x = gx - r, gx + def.cells[1] - 1 + r do
 		for z = gz - r, gz + def.cells[2] - 1 + r do
@@ -4165,7 +4311,7 @@ undoRoadsFn.OnServerInvoke = function(player)
 			end
 		end
 		if removed > 0 then
-			recalcNear(s, { cells = { x1 - x0 + 1, z1 - z0 + 1 } }, x0, z0, 1)
+			recalcNear(s, { cells = { x1 - x0 + 1, z1 - z0 + 1 } }, x0, z0, 2)
 			s.coins += refund
 			push(player, s)
 			return true, removed .. " stukken weg weggehaald (+" .. refund .. ")"
@@ -4196,7 +4342,7 @@ demolishFn.OnServerInvoke = function(player, worldPos)
 end
 
 -- Een hele weg in een keer: de client stuurt de lijst met vakjes die je hebt gesleept.
-roadsFn.OnServerInvoke = function(player, cells)
+roadsFn.OnServerInvoke = function(player, cells, roadId)
 	local s = states[player]
 	if not s or type(cells) ~= "table" then
 		return false, "Ongeldig verzoek"
@@ -4204,7 +4350,15 @@ roadsFn.OnServerInvoke = function(player, cells)
 	if throttled(s) then
 		return false, "Rustig aan"
 	end
-	local def = Config.ById.Road
+	-- Welke soort weg? (zandpad, straat, laan, snelweg...)
+	local def = typeof(roadId) == "string" and Config.ById[roadId] or Config.ById.Road
+	if not def.isRoad then
+		def = Config.ById.Road
+	end
+	if Config.GetTier(s.pop) < def.tier then
+		return false, def.name .. " is nog niet ontgrendeld"
+	end
+	local replaced = 0
 	local placed, why, spent, bridges = 0, nil, 0, 0
 	local placedCells = {}
 	local placedRecs = {}
@@ -4218,6 +4372,13 @@ roadsFn.OnServerInvoke = function(player, cells)
 			if s.coins < cost then
 				why = "Te weinig munten"
 				break
+			end
+			-- Ligt er al een andere soort weg? Dan vervangen we die (oude weg: geld terug).
+			local old = s.occ[key(gx, gz)]
+			if old and old.def.isRoad and old.def ~= def then
+				s.coins += Landschap.Kosten(old.def, old.gx, old.gz)
+				removeRec(s, old, true)
+				replaced += 1
 			end
 			local fits, reason = footprintOk(s, def, gx, gz)
 			if fits then
@@ -4242,16 +4403,19 @@ roadsFn.OnServerInvoke = function(player, cells)
 			x0, z0 = math.min(x0, c[1]), math.min(z0, c[2])
 			x1, z1 = math.max(x1, c[1]), math.max(z1, c[2])
 		end
-		recalcNear(s, { cells = { x1 - x0 + 1, z1 - z0 + 1 } }, x0, z0, 1)
+		recalcNear(s, { cells = { x1 - x0 + 1, z1 - z0 + 1 } }, x0, z0, 2)
 	end
 	push(player, s)
+	if placed > 0 and replaced > 0 then
+		return true, placed .. " stukken " .. def.name .. " (" .. replaced .. " vervangen, -" .. spent .. ")"
+	end
 	if placed == 0 then
 		return false, why or "Hier kan geen weg"
 	end
 	if bridges > 0 then
 		return true, placed .. " stukken weg aangelegd, waarvan " .. bridges .. " brug (-" .. spent .. ")"
 	end
-	return true, placed .. " stukken weg aangelegd (-" .. spent .. ")"
+	return true, placed .. " stukken " .. def.name .. " aangelegd (-" .. spent .. ")"
 end
 
 buyFn.OnServerInvoke = function(player, px, pz)
@@ -4843,7 +5007,7 @@ local function refreshUI()
 				extra = "\n⚡ -" .. fmt(def.use)
 			end
 			if def.isRoad then
-				b.Text = string.format("%s · 💰 %s per vakje\nLinks slepen: bouwen\nRechts klik: ongedaan", def.name, fmt(def.cost))
+				b.Text = string.format("%s · 💰 %s\n%s\nSlepen · rechts = terug", def.name, fmt(def.cost), def.desc or "")
 			elseif def.income > 0 then
 				b.Text = string.format("%s\n💰 %s · +%s/s%s", def.name, fmt(def.cost), fmt(def.income), extra)
 			else
@@ -5057,7 +5221,9 @@ local function addDragCell(gx: number, gz: number)
 	p.Material = Enum.Material.Neon
 	p.Size = Vector3.new(cs - 0.4, 0.5, cs - 0.4)
 	p.Position = Vector3.new((gx + 0.5) * cs, 0.5, (gz + 0.5) * cs)
-	local free = lookup(gx, gz) == nil and owns(Config.ParcelOfCell(gx), Config.ParcelOfCell(gz)) and Landschap.Past(selected, gx, gz)
+	-- Een andere soort weg mag je overbouwen (die wordt dan vervangen)
+	local here = lookup(gx, gz)
+	local free = (here == nil or (here.def.isRoad and here.def ~= selected)) and owns(Config.ParcelOfCell(gx), Config.ParcelOfCell(gz)) and Landschap.Past(selected, gx, gz)
 	local brug = Landschap.Soort(gx, gz) == "water"
 	dragCost += Landschap.Kosten(selected, gx, gz)
 	-- Groen = weg, blauw = brug over water, rood = kan niet
@@ -5352,7 +5518,7 @@ UserInputService.InputEnded:Connect(function(input, processed)
 		local cells = dragCells
 		clearDrag()
 		if #cells > 0 then
-			local ok, msg = remotes:WaitForChild("PlaceRoads"):InvokeServer(cells)
+			local ok, msg = remotes:WaitForChild("PlaceRoads"):InvokeServer(cells, selected and selected.id)
 			if msg then
 				showToast(msg, ok)
 			end
@@ -5416,6 +5582,7 @@ carFolder.Parent = workspace
 
 -- Welke vakjes zijn weg? We lezen de eigen stad uit (de server zet BuildingId, GX en GZ).
 local wegen: { [string]: boolean } = {}
+local wegModel: { [string]: Instance } = {} -- om te zien of er een stoplicht staat
 local wegLijst: { Vector3 } = {}
 local vuil = true
 local stad: Instance? = nil
@@ -5429,13 +5596,15 @@ local function isWeg(x: number, z: number): boolean
 end
 
 local function wegenLezen()
-	wegen, wegLijst = {}, {}
+	wegen, wegLijst, wegModel = {}, {}, {}
 	if stad then
 		for _, m in stad:GetChildren() do
-			if m:GetAttribute("BuildingId") == "Road" then
+			local def = Config.ById[m:GetAttribute("BuildingId") or ""]
+			if def and def.isRoad then -- alle soorten wegen (straat, laan, snelweg...)
 				local gx, gz = m:GetAttribute("GX"), m:GetAttribute("GZ")
 				if gx and gz then
 					wegen[k(gx, gz)] = true
+					wegModel[k(gx, gz)] = m
 					table.insert(wegLijst, Vector3.new(gx, 0, gz))
 				end
 			end
@@ -5502,6 +5671,37 @@ local function maakAuto()
 end
 
 local autos = {}
+
+-- Stoplichten ----------------------------------------------------------------------------
+-- Mag een auto die in richting `dir` rijdt het kruispunt op vakje (x, z) op?
+local function groenVoor(x: number, z: number, dir: Vector3): boolean
+	local m = wegModel[k(x, z)]
+	if not (m and m.Parent and m:GetAttribute("Stoplicht")) then
+		return true
+	end
+	local as = math.abs(dir.X) > 0.5 and "x" or "z"
+	return Config.Stoplicht(workspace:GetServerTimeNow(), x, z, as) == "groen"
+end
+
+-- Lampjes aan en uit zetten (iedereen ziet dezelfde kleur, want het hangt van de servertijd af).
+task.spawn(function()
+	while true do
+		task.wait(0.25)
+		local t = workspace:GetServerTimeNow()
+		for _, m in wegModel do
+			if m.Parent and m:GetAttribute("Stoplicht") then
+				local gx, gz = m:GetAttribute("GX"), m:GetAttribute("GZ")
+				for _, lamp in m:GetChildren() do
+					local as = lamp:GetAttribute("As")
+					if as and gx and gz then
+						local aan = Config.Stoplicht(t, gx, gz, as) == lamp:GetAttribute("Kleur")
+						lamp.Transparency = aan and 0 or 0.6
+					end
+				end
+			end
+		end
+	end
+end)
 
 -- Welke kant gaat de auto op na dit vakje? Liefst rechtdoor, nooit terug.
 local function kiesRichting(x: number, z: number, binnen: Vector3): Vector3?
@@ -5619,6 +5819,13 @@ RunService.Heartbeat:Connect(function(dt)
 					wacht = true
 					break
 				end
+			end
+		end
+		-- Rood of oranje stoplicht op het volgende vakje? Dan wachten voor de streep.
+		if not wacht and not a.weg and a.t >= 0.6 and a.t < 1 then
+			local volgend = a.cell + a.uit
+			if not groenVoor(volgend.X, volgend.Z, a.uit) then
+				wacht = true
 			end
 		end
 		if (not a.weg or a.zicht > 0) and not wacht then
