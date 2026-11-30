@@ -34,6 +34,10 @@ local buyFn = Instance.new("RemoteFunction")
 buyFn.Name = "Buy"
 buyFn.Parent = remotes
 
+local undoRoadsFn = Instance.new("RemoteFunction")
+undoRoadsFn.Name = "UndoRoads"
+undoRoadsFn.Parent = remotes
+
 local roadsFn = Instance.new("RemoteFunction")
 roadsFn.Name = "PlaceRoads"
 roadsFn.Parent = remotes
@@ -165,6 +169,7 @@ type State = {
 	stroom: number, -- gemaakte stroom
 	stroomNodig: number, -- gebruikte stroom
 	noRoad: number, -- gebouwen zonder weg
+	roadUndo: { { any } }, -- laatst gebouwde stukken weg, om ongedaan te maken
 }
 
 local states: { [Player]: State } = {}
@@ -654,6 +659,7 @@ local function setup(player: Player)
 		stroom = Config.BaseStroom,
 		stroomNodig = 0,
 		noRoad = 0,
+		roadUndo = {},
 	}
 	states[player] = s
 
@@ -807,6 +813,10 @@ placeFn.OnServerInvoke = function(player, id, worldPos, facing)
 	local rec = addBuilding(s, def, gx, gz, nil, isFacing(facing) and facing or nil)
 	push(player, s)
 	if def.isRoad then
+		table.insert(s.roadUndo, { rec }) -- rechts klikken haalt hem weer weg
+		if #s.roadUndo > 20 then
+			table.remove(s.roadUndo, 1)
+		end
 		return true, "Weg aangelegd"
 	end
 	local mult = rec.model:GetAttribute("Bonus") or 1
@@ -817,6 +827,69 @@ placeFn.OnServerInvoke = function(player, id, worldPos, facing)
 		return true, def.name .. " gebouwd, maar buren kosten " .. pct .. "%"
 	end
 	return true, def.name .. " gebouwd!"
+end
+
+-- Haalt een gebouw of weg weg (zonder geld terug; dat regelt de aanroeper).
+local function removeRec(s: State, rec, skipRecalc: boolean?)
+	local def = rec.def
+	for x = rec.gx, rec.gx + def.cells[1] - 1 do
+		for z = rec.gz, rec.gz + def.cells[2] - 1 do
+			s.occ[key(x, z)] = nil
+		end
+	end
+	s.pop -= def.pop
+	rec.model:Destroy()
+	table.remove(s.list, table.find(s.list, rec))
+	if def.isRoad then
+		redrawRoadsAround(s, rec.gx, rec.gz)
+	end
+	if not skipRecalc then
+		recalcNear(s, def, rec.gx, rec.gz)
+	end
+end
+
+-- Onthoud een groep net gebouwde wegen, zodat rechts klikken ze weer weghaalt.
+local function rememberRoads(s: State, recs: { any })
+	if #recs == 0 then
+		return
+	end
+	table.insert(s.roadUndo, recs)
+	if #s.roadUndo > 20 then
+		table.remove(s.roadUndo, 1)
+	end
+end
+
+-- Rechts klikken bij het bouwen van wegen: de laatste weg weer weghalen, met al je geld terug.
+undoRoadsFn.OnServerInvoke = function(player)
+	local s = states[player]
+	if not s then
+		return false, "Ongeldig verzoek"
+	end
+	if throttled(s) then
+		return false, "Rustig aan"
+	end
+	while #s.roadUndo > 0 do
+		local batch = table.remove(s.roadUndo)
+		local removed, refund = 0, 0
+		local x0, z0, x1, z1 = math.huge, math.huge, -math.huge, -math.huge
+		for _, rec in batch do
+			-- Alleen als die weg er nog ligt (niet al gesloopt)
+			if s.occ[key(rec.gx, rec.gz)] == rec then
+				removeRec(s, rec, true)
+				refund += Landschap.Kosten(rec.def, rec.gx, rec.gz)
+				removed += 1
+				x0, z0 = math.min(x0, rec.gx), math.min(z0, rec.gz)
+				x1, z1 = math.max(x1, rec.gx), math.max(z1, rec.gz)
+			end
+		end
+		if removed > 0 then
+			recalcNear(s, { cells = { x1 - x0 + 1, z1 - z0 + 1 } }, x0, z0, 1)
+			s.coins += refund
+			push(player, s)
+			return true, removed .. " stukken weg weggehaald (+" .. refund .. ")"
+		end
+	end
+	return false, "Niets om ongedaan te maken"
 end
 
 demolishFn.OnServerInvoke = function(player, worldPos)
@@ -833,20 +906,9 @@ demolishFn.OnServerInvoke = function(player, worldPos)
 		return false, "Hier staat niets"
 	end
 	local def = rec.def
-	for x = rec.gx, rec.gx + def.cells[1] - 1 do
-		for z = rec.gz, rec.gz + def.cells[2] - 1 do
-			s.occ[key(x, z)] = nil
-		end
-	end
-	s.pop -= def.pop
 	local refund = math.floor(Landschap.Kosten(def, rec.gx, rec.gz) * 0.5)
 	s.coins += refund
-	rec.model:Destroy()
-	table.remove(s.list, table.find(s.list, rec))
-	if def.isRoad then
-		redrawRoadsAround(s, rec.gx, rec.gz)
-	end
-	recalcNear(s, def, rec.gx, rec.gz)
+	removeRec(s, rec)
 	push(player, s)
 	return true, def.name .. " gesloopt (+" .. refund .. ")"
 end
@@ -863,6 +925,7 @@ roadsFn.OnServerInvoke = function(player, cells)
 	local def = Config.ById.Road
 	local placed, why, spent, bridges = 0, nil, 0, 0
 	local placedCells = {}
+	local placedRecs = {}
 	for i, cell in ipairs(cells) do
 		if i > 200 then
 			break
@@ -881,7 +944,7 @@ roadsFn.OnServerInvoke = function(player, cells)
 				if cost ~= def.cost then
 					bridges += 1
 				end
-				addBuilding(s, def, gx, gz, true)
+				table.insert(placedRecs, addBuilding(s, def, gx, gz, true))
 				table.insert(placedCells, { gx, gz })
 				placed += 1
 			else
@@ -889,6 +952,7 @@ roadsFn.OnServerInvoke = function(player, cells)
 			end
 		end
 	end
+	rememberRoads(s, placedRecs)
 	if placed > 0 then
 		-- Een keer opnieuw rekenen voor het hele gebied rond de nieuwe weg
 		local x0, z0, x1, z1 = math.huge, math.huge, -math.huge, -math.huge

@@ -380,7 +380,7 @@ local function refreshUI()
 				extra = "\n⚡ -" .. fmt(def.use)
 			end
 			if def.isRoad then
-				b.Text = string.format("%s\n💰 %s per vakje\nSleep om te bouwen", def.name, fmt(def.cost))
+				b.Text = string.format("%s · 💰 %s per vakje\nLinks slepen: bouwen\nRechts klik: ongedaan", def.name, fmt(def.cost))
 			elseif def.income > 0 then
 				b.Text = string.format("%s\n💰 %s · +%s/s%s", def.name, fmt(def.cost), fmt(def.income), extra)
 			else
@@ -785,8 +785,28 @@ end
 local touchStart: Vector2? = nil
 local touchTime = 0
 
+-- Rechtermuisknop bij wegen: kort klikken = laatste weg ongedaan maken.
+-- (Rechts ingedrukt houden en slepen draait nog steeds de camera.)
+local rightStart: Vector2? = nil
+local rightTime = 0
+
+local function roadMode(): boolean
+	return mode == "build" and selected ~= nil and selected.isRoad == true
+end
+
 UserInputService.InputBegan:Connect(function(input, processed)
 	if processed or not state then
+		return
+	end
+	if input.UserInputType == Enum.UserInputType.MouseButton2 and roadMode() then
+		if dragging then
+			-- Tijdens het slepen: deze weg niet bouwen
+			clearDrag()
+			showToast("Weg geannuleerd", true)
+		else
+			rightStart = UserInputService:GetMouseLocation()
+			rightTime = os.clock()
+		end
 		return
 	end
 	if input.KeyCode == Enum.KeyCode.Q or input.KeyCode == Enum.KeyCode.X then
@@ -811,6 +831,17 @@ UserInputService.InputBegan:Connect(function(input, processed)
 end)
 
 UserInputService.InputEnded:Connect(function(input, processed)
+	if input.UserInputType == Enum.UserInputType.MouseButton2 then
+		local start = rightStart
+		rightStart = nil
+		if start and roadMode() and os.clock() - rightTime < 0.35 and (UserInputService:GetMouseLocation() - start).Magnitude < 8 then
+			local ok, msg = remotes:WaitForChild("UndoRoads"):InvokeServer()
+			if msg then
+				showToast(msg, ok)
+			end
+		end
+		return
+	end
 	if input.UserInputType == Enum.UserInputType.MouseButton1 and dragging then
 		local cells = dragCells
 		clearDrag()
