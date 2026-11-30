@@ -318,7 +318,7 @@ Config.NeighborRules = {
 	{ naam = "Brandweer", van = { arch = { Firestation = true } }, voor = GEBOUWEN, bonus = 0.25, afstand = 6, voorziening = true },
 	{ naam = "Ziekenhuis", van = { arch = { Hospital = true } }, voor = WONEN, bonus = 0.25, afstand = 8, voorziening = true },
 	{ naam = "School", van = { arch = { School = true, Library = true } }, voor = WONEN, bonus = 0.25, afstand = 6, voorziening = true },
-	{ naam = "Uitgaan", van = { cat = { [5] = true } }, voor = WONEN, bonus = 0.15, afstand = 4, voorziening = true },
+	{ naam = "Uitgaan", van = { cat = { [5] = true }, niet = { Park = true } }, voor = WONEN, bonus = 0.15, afstand = 4, voorziening = true },
 	{ naam = "Winkels", van = { cat = { [2] = true, [3] = true } }, voor = WONEN, bonus = 0.15, afstand = 3, voorziening = true },
 	{ naam = "Vieze lucht", van = { arch = { Coal = true } }, voor = WONEN, bonus = -0.3, afstand = 3 },
 	-- Soorten wegen
@@ -335,6 +335,10 @@ end
 local function matches(sel, def): boolean
 	if sel == "alles" then
 		return true
+	end
+	-- niet = gebouwsoorten die er niet bij horen (een Parkje heeft al een eigen regel)
+	if sel.niet and sel.niet[def.arch] then
+		return false
 	end
 	return (sel.arch ~= nil and sel.arch[def.arch] == true) or (sel.cat ~= nil and sel.cat[def.cat] == true)
 end

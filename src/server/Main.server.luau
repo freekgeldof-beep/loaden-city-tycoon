@@ -65,7 +65,7 @@ do
 	spawn.Neutral = true
 	spawn.Duration = 0
 	spawn.Size = Vector3.new(12, 1, 12)
-	spawn.Position = Vector3.new(Config.ParcelSize / 2, -0.5, Config.ParcelSize / 2)
+	spawn.Position = Vector3.new(Config.ParcelSize / 2, -0.5, Config.ParcelSize / 2 - 12) -- naast de startweg
 	spawn.Transparency = 1
 	spawn.CanQuery = false
 	spawn.Parent = workspace
@@ -628,11 +628,13 @@ end
 
 -- Telt stroom en inkomen van de hele stad op.
 local function sumIncome(s: State)
-	local supply, demand, noRoad = Config.BaseStroom, 0, 0
+	local supply, demand, noRoad, pop = Config.BaseStroom, 0, 0, 0
 	for _, rec in s.list do
 		if rec.connected then
 			supply += rec.def.power
 			demand += rec.def.use
+			-- alleen huizen aan een weg hebben bewoners
+			pop += rec.def.pop
 		elseif not rec.def.isRoad then
 			noRoad += 1
 		end
@@ -644,7 +646,7 @@ local function sumIncome(s: State)
 		rec.income = rec.def.use > 0 and math.floor(base * factor * 10 + 0.5) / 10 or base
 		total += rec.income
 	end
-	s.stroom, s.stroomNodig, s.noRoad = supply, demand, noRoad
+	s.stroom, s.stroomNodig, s.noRoad, s.pop = supply, demand, noRoad, pop
 	s.income = math.floor(total * 10 + 0.5) / 10
 end
 
@@ -746,6 +748,19 @@ local function maakAuto(s: State, cf: CFrame, kleur: Color3, merk: string, soort
 		if hum then
 			local driver = Players:GetPlayerFromCharacter(hum.Parent)
 			prompt.Enabled = false
+			-- Past de bestuurder? Steekt het hoofd door het dak, dan zakt hij dieper in zijn stoel.
+			task.delay(0.15, function()
+				local weld = seat:FindFirstChild("SeatWeld") :: Weld?
+				local head = hum.Parent and hum.Parent:FindFirstChild("Head") :: BasePart?
+				if not (weld and head and seat.Occupant == hum) then
+					return
+				end
+				local top = seat.CFrame:PointToObjectSpace(head.Position + Vector3.new(0, head.Size.Y / 2, 0)).Y
+				local dak = Autos.DakY(merk) - Autos.Stoel(merk).Y - 0.15
+				if top > dak then
+					weld.C0 = weld.C0 * CFrame.new(0, -(top - dak), 0)
+				end
+			end)
 			root.Anchored = false
 			if driver then
 				pcall(function()
@@ -822,7 +837,6 @@ local function addBuilding(s: State, def, gx: number, gz: number, skipRecalc: bo
 			s.occ[key(x, z)] = rec
 		end
 	end
-	s.pop += def.pop
 	table.insert(s.list, rec)
 	if not def.isRoad then
 		autosWegUit(s, def, gx, gz)
@@ -1035,7 +1049,8 @@ local function setup(player: Player)
 	local function spawnAt(char: Model)
 		task.wait()
 		verklein(char)
-		char:PivotTo(CFrame.new(s.home + Vector3.new(0, 4, 0)))
+		-- Naast de startweg (die loopt midden over je land), niet erop: anders stopt al het verkeer voor je
+		char:PivotTo(CFrame.new(s.home + Vector3.new(0, 4, -12)))
 	end
 	player.CharacterAppearanceLoaded:Connect(opmaken)
 	if player.Character then
@@ -1129,7 +1144,6 @@ local function removeRec(s: State, rec, skipRecalc: boolean?)
 			s.occ[key(x, z)] = nil
 		end
 	end
-	s.pop -= def.pop
 	rec.model:Destroy()
 	table.remove(s.list, table.find(s.list, rec))
 	if def.isRoad then

@@ -122,7 +122,7 @@ end
 
 -- Telefoon of tablet: kleiner menu, zodat je je stad nog ziet.
 local SMALL = UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
-local PANEL_H = SMALL and 168 or 236
+local PANEL_H = SMALL and 120 or 146 -- één rij knoppen; scroll voor meer
 local BTN_W = SMALL and 120 or 150
 
 -- Onderpaneel: categorieen + lijst met gebouwen
@@ -357,7 +357,7 @@ local function refreshUI()
 	if not state then
 		return
 	end
-	coinsLabel.Text = "💰 " .. fmt(state.coins)
+	coinsLabel.Text = "💰 " .. fmt(math.floor(state.coins)) -- hele munten
 	cityLabel.Text = string.format("%s · %s inwoners", Config.Tiers[state.tier].name, fmt(state.pop))
 	incomeLabel.Text = "+" .. fmt(state.income) .. " per seconde"
 	local supply, demand = state.stroom or 0, state.stroomNodig or 0

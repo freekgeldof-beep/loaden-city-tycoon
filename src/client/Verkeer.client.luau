@@ -221,7 +221,7 @@ local mijnPlek: Vector3? = nil -- waar staat de speler (om auto's te laten stopp
 RunService.Heartbeat:Connect(function(dt)
 	local char = player.Character
 	local hrp = char and char:FindFirstChild("HumanoidRootPart")
-	mijnPlek = hrp and not rijdt and hrp.Position or nil
+	mijnPlek = hrp and hrp.Position or nil -- ook als je rijdt: het verkeer stopt voor je auto
 	if vuil then
 		wegenLezen()
 	end
@@ -251,10 +251,11 @@ RunService.Heartbeat:Connect(function(dt)
 		local p2 = midden + a.uit * (CS / 2)
 		local lengte = a.binnen == a.uit and CS or CS * 0.8
 		-- Staat er iemand voor de auto? Dan stopt hij (zo kun je een auto aanhouden).
-		local wacht = a.gestopt
+		local wacht = a.gestopt or (a.wachtTot ~= nil and os.clock() < a.wachtTot)
 		if not wacht and mijnPlek and a.cf then
-			local voor = a.cf.Position + a.cf.LookVector * 4
-			wacht = (Vector3.new(mijnPlek.X, voor.Y, mijnPlek.Z) - voor).Magnitude < 4.5
+			-- Alleen als je echt op zijn rijstrook staat, vlak voor de auto
+			local voor = a.cf.Position + a.cf.LookVector * 3.5
+			wacht = math.abs(mijnPlek.Y - voor.Y) < 5 and (Vector3.new(mijnPlek.X, voor.Y, mijnPlek.Z) - voor).Magnitude < 2.4
 		end
 		-- Rijdt er vlak voor ons een auto dezelfde kant op? Dan even wachten (geen botsingen).
 		if not wacht and a.cf and not a.weg then
@@ -306,6 +307,11 @@ RunService.Heartbeat:Connect(function(dt)
 		richting = richting.Unit
 		local rechts = Vector3.new(-richting.Z, 0, richting.X)
 		pos += rechts * BAAN
+		-- Geschrokken na een botsing: een sprongetje
+		if a.hop and a.hop > 0 then
+			a.hop -= dt * 1.8
+			pos += Vector3.new(0, math.sin((1 - math.max(a.hop, 0)) * math.pi) * 1.3, 0)
+		end
 		local cf = CFrame.lookAt(pos, pos + richting)
 		a.cf = cf
 		a.prompt.Enabled = not rijdt and not a.weg
@@ -319,7 +325,7 @@ RunService.Heartbeat:Connect(function(dt)
 end)
 
 -- Vriendelijk vragen ----------------------------------------------------------------------
-local function tekstballon(part: BasePart, tekst: string)
+local function tekstballon(part: BasePart, tekst: string, duur: number?)
 	local bb = Instance.new("BillboardGui")
 	bb.Size = UDim2.fromOffset(220, 50)
 	bb.StudsOffset = Vector3.new(0, 3.5, 0)
@@ -335,6 +341,12 @@ local function tekstballon(part: BasePart, tekst: string)
 	l.Parent = bb
 	Instance.new("UICorner", l).CornerRadius = UDim.new(0, 12)
 	bb.Parent = part
+	if duur then
+		task.delay(duur, function()
+			bb:Destroy()
+		end)
+	end
+	return bb, l
 end
 
 vraag = function(auto)
@@ -377,6 +389,48 @@ task.spawn(function()
 end)
 
 local snelheid = 0
+
+-- Botsen: cartoonachtig stuiteren, een sprongetje, sterretjes en een schuddend beeld.
+local KNAL = { "💥 BOINK!", "💫 KADENG!", "⭐ OEPS!", "💥 BOEM!", "💫 TOET TOET!", "⭐ KRAK!" }
+local botsTot = 0 -- even niet opnieuw botsen
+local hop = 0 -- sprongetje van je eigen auto (1 = net gebotst)
+local hopHoog = 0
+local schud = 0 -- beeld schudden
+
+local function knalTekst(part: BasePart, tekst: string)
+	local bb, l = tekstballon(part, tekst, 1.1)
+	l.BackgroundColor3 = Color3.fromRGB(255, 230, 60)
+	l.TextColor3 = Color3.fromRGB(200, 30, 30)
+	bb.Size = UDim2.fromOffset(60, 20)
+	bb.StudsOffset = Vector3.new(0, 4, 0)
+	-- Ploppend groter worden
+	local TweenService = game:GetService("TweenService")
+	TweenService:Create(bb, TweenInfo.new(0.25, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Size = UDim2.fromOffset(200, 60) }):Play()
+end
+
+local function botsing(root: BasePart, ander)
+	if os.clock() < botsTot then
+		snelheid = 0
+		return
+	end
+	botsTot = os.clock() + 0.6
+	local hard = math.abs(snelheid)
+	if hard < 4 then
+		snelheid = 0 -- zachtjes ertegenaan: gewoon stoppen
+		return
+	end
+	-- Terugstuiteren
+	snelheid = -math.sign(snelheid) * math.clamp(hard * 0.45, 4, 14)
+	hop, hopHoog = 1, math.clamp(hard / 20, 0.4, 1.4)
+	schud = 0.35
+	knalTekst(root, KNAL[math.random(#KNAL)])
+	if ander then
+		-- De andere auto schrikt: sprongetje, toeteren en even stilstaan
+		ander.hop = 1
+		ander.wachtTot = os.clock() + 2.5
+		tekstballon(ander.parts[1], "📯 TOET TOET!", 1.5)
+	end
+end
 local rayParams = RaycastParams.new()
 rayParams.FilterType = Enum.RaycastFilterType.Exclude
 rayParams.IgnoreWater = false
@@ -416,13 +470,23 @@ local function rijHulp(auto: Model, dt: number)
 	local nieuw = basis + richting * snelheid * dt
 
 	rayParams.FilterDescendantsInstances = { auto, player.Character, carFolder }
-	-- Botsen we ergens tegenaan (een gebouw, een boom)? Dan stoppen we.
+	-- Botsen we ergens tegenaan (een gebouw, een boom, een geparkeerde auto)? Dan stuiteren we terug.
 	if math.abs(snelheid) > 0.01 then
 		local vooruit = richting * math.sign(snelheid)
 		local hit = workspace:Raycast(basis + Vector3.new(0, 1.3, 0), vooruit * (math.abs(snelheid * dt) + lengte / 2 + 0.3), rayParams)
 		if hit and hit.Instance ~= workspace.Terrain then
-			snelheid = 0
+			botsing(root, nil)
 			nieuw = basis
+		else
+			-- Auto's van het verkeer (die bestaan alleen op jouw scherm)
+			local voorPunt = basis + vooruit * (lengte / 2 + 1.2)
+			for _, a in autos do
+				if a.cf and not a.weg and a.zicht > 0.5 and (Vector3.new(a.cf.Position.X, basis.Y, a.cf.Position.Z) - voorPunt).Magnitude < 2.6 then
+					botsing(root, a)
+					nieuw = basis
+					break
+				end
+			end
 		end
 	end
 	-- De grond onder de auto: weg, brug, gras of heuvel. Niet het water in!
@@ -433,7 +497,23 @@ local function rijHulp(auto: Model, dt: number)
 	else
 		nieuw = Vector3.new(nieuw.X, grond.Position.Y, nieuw.Z)
 	end
-	root.CFrame = CFrame.new(nieuw + Vector3.new(0, rompY, 0)) * CFrame.Angles(0, yaw, 0)
+	-- Sprongetje en wiebelen na een botsing
+	local extraY, kantel = 0, 0
+	if hop > 0 then
+		hop = math.max(0, hop - dt * 2.2)
+		extraY = math.sin((1 - hop) * math.pi) * hopHoog
+		kantel = math.sin((1 - hop) * math.pi * 3) * 0.12 * hop
+	end
+	root.CFrame = CFrame.new(nieuw + Vector3.new(0, rompY + extraY, 0)) * CFrame.Angles(0, yaw, 0) * CFrame.Angles(kantel, 0, 0)
+	local hum = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
+	if hum then
+		if schud > 0 then
+			schud = math.max(0, schud - dt)
+			hum.CameraOffset = Vector3.new(math.random() - 0.5, math.random() - 0.5, 0) * schud * 2
+		else
+			hum.CameraOffset = Vector3.zero
+		end
+	end
 	root.AssemblyLinearVelocity = richting * snelheid
 	root.AssemblyAngularVelocity = Vector3.zero
 end
