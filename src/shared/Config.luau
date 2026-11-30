@@ -371,7 +371,7 @@ function Config.NeighborEffects(def, gx: number, gz: number, lookup): (number, {
 	for _, rule in Config.NeighborRules do
 		if matches(rule.voor, def) then
 			local src = findAround(def, gx, gz, rule.afstand, lookup, function(o)
-				return matches(rule.van, o.def)
+				return o.actief ~= false and matches(rule.van, o.def) -- (een station zonder spoor telt niet)
 			end)
 			if src then
 				sum += rule.bonus
@@ -408,7 +408,7 @@ function Config.NeighborTargets(def, gx: number, gz: number, lookup): { any }
 						seen[t] = true
 						-- Heeft dit doel deze regel al van een ander gebouw?
 						local already = findAround(t.def, t.gx, t.gz, r, lookup, function(o)
-							return matches(rule.van, o.def)
+							return o.actief ~= false and matches(rule.van, o.def)
 						end)
 						if not already then
 							table.insert(out, { regel = rule, doel = t })

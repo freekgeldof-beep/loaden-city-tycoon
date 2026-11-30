@@ -9,6 +9,8 @@ local Config = require(ReplicatedStorage.Shared.Config)
 local Gebouwen = require(ReplicatedStorage.Shared.Gebouwen)
 local Landschap = require(ReplicatedStorage.Shared.Landschap)
 local Autos = require(ReplicatedStorage.Shared.Autos)
+-- Vervoer: spoor, treinstation, bushaltes en parkeerplaatsen (voegt ook het tabblad "Vervoer" toe)
+local Vervoer = require(ReplicatedStorage.Shared.Vervoer)
 -- In een niet-gepubliceerde place geeft GetDataStore een fout; dan spelen we zonder opslaan.
 local storeOk, store = pcall(function()
 	return DataStoreService:GetDataStore("LoadenCityTycoonV2")
@@ -196,6 +198,7 @@ type State = {
 	autos: { Model }, -- geparkeerde en geleende auto's van deze speler
 	noRoad: number, -- gebouwen zonder weg
 	roadUndo: { { any } }, -- laatst gebouwde stukken weg, om ongedaan te maken
+	wissel: { any }, -- stations die net spoor kregen of kwijtraakten (buren opnieuw rekenen)
 }
 
 local states: { [Player]: State } = {}
@@ -320,18 +323,25 @@ local function isRoadAt(s: State, x: number, z: number): boolean
 	return rec ~= nil and rec.def.isRoad == true
 end
 
+-- Spoor: een stuk spoor, of een weg met een spoorwegovergang (rec.spoor)
+local function isRailAt(s: State, x: number, z: number): boolean
+	local rec = s.occ[key(x, z)]
+	return rec ~= nil and (rec.def.isRail == true or rec.spoor == true)
+end
+
 -- Aan welke kant ligt de meeste weg? Daar komt de voordeur (0 = -Z, 1 = +Z, 2 = -X, 3 = +X).
 -- def is de voetafdruk op het land. Een niet-vierkant gebouw dat al staat kan alleen nog
 -- omdraaien (voor <-> achter), want een kwartslag zou een andere plek op het land vragen.
 local function roadFacing(s: State, def, gx: number, gz: number, current: number?): number?
+	local naar = def.needsRail and isRailAt or isRoadAt -- een station kijkt met het perron naar het spoor
 	local best = Gebouwen.WegKant(def, gx, gz, function(x, z)
-		return isRoadAt(s, x, z)
+		return naar(s, x, z)
 	end)
 	if best and current and def.cells[1] ~= def.cells[2] and (best >= 2) ~= (current >= 2) then
 		-- alleen de twee lange kanten tellen
 		local fam = current >= 2 and { 2, 3 } or { 0, 1 }
 		local ok = Gebouwen.WegKant(def, gx, gz, function(x, z)
-			return isRoadAt(s, x, z)
+			return naar(s, x, z)
 		end, fam)
 		return ok
 	end
@@ -498,7 +508,20 @@ local function drawRoad(s: State, rec)
 	elseif links > 0 and st.streep and rec.def.roadStyle ~= "snelweg" then
 		deco(A("Streep", Vector3.new(0.4, 0.1, 0.4), Vector3.new(0, 0.65, 0), st.streep))
 	end
+	if rec.spoor then
+		-- Spoorwegovergang: rails in het asfalt, andreaskruis en slagbomen
+		Vervoer.TekenOverweg(model, rec.gx, rec.gz, function(x, z)
+			return isRailAt(s, x, z)
+		end)
+	end
 	s.cur = prev
+end
+
+local function drawRail(s: State, rec)
+	rec.model:ClearAllChildren()
+	Vervoer.TekenSpoor(rec.model, rec.gx, rec.gz, function(x, z)
+		return isRailAt(s, x, z)
+	end)
 end
 
 -- Na bouwen of slopen van een weg: deze weg en de wegen ernaast opnieuw tekenen.
@@ -507,6 +530,8 @@ local function redrawRoadsAround(s: State, gx: number, gz: number)
 		local rec = s.occ[key(gx + dir[1], gz + dir[2])]
 		if rec and rec.def.isRoad then
 			drawRoad(s, rec)
+		elseif rec and rec.def.isRail then
+			drawRail(s, rec)
 		end
 	end
 end
@@ -599,9 +624,20 @@ end
 
 -- Buren-bonus ---------------------------------------------------------------------
 local function updateRec(s: State, rec)
-	if rec.def.isRoad then
+	if rec.def.isRoad or rec.def.isRail then
 		rec.base, rec.income, rec.connected = 0, 0, true
 		return
+	end
+	if rec.def.needsRail then
+		-- Een station zonder spoor doet niets (geen trein, geen bonus voor de buren)
+		local actief = Vervoer.HasRail(rec.def, rec.gx, rec.gz, function(x, z)
+			return isRailAt(s, x, z)
+		end)
+		if rec.actief ~= nil and rec.actief ~= actief then
+			table.insert(s.wissel, rec)
+		end
+		rec.actief = actief
+		rec.model:SetAttribute("Actief", actief)
 	end
 	rec.connected = Config.HasRoad(rec.def, rec.gx, rec.gz, function(x, z)
 		return isRoadAt(s, x, z)
@@ -617,6 +653,9 @@ local function updateRec(s: State, rec)
 		end
 	end
 	setNoRoadSign(rec, not rec.connected)
+	if rec.def.needsRail then
+		Vervoer.Bordje(rec.model, "GeenSpoor", rec.connected and not rec.actief and "🚆 Geen spoor!" or nil, rec.def.height)
+	end
 	local mult = Config.NeighborEffects(rec.def, rec.gx, rec.gz, function(x, z)
 		return s.occ[key(x, z)]
 	end)
@@ -655,13 +694,14 @@ local function recalc(s: State)
 	for _, rec in s.list do
 		updateRec(s, rec)
 	end
+	table.clear(s.wissel)
 	sumIncome(s)
 end
 
 -- Alleen de gebouwen rond een plek opnieuw uitrekenen (na bouwen of slopen).
 -- Een weg verandert alleen iets voor gebouwen er direct naast, dus dan is range 1 genoeg.
 local function recalcNear(s: State, def, gx: number, gz: number, range: number?)
-	local r = range or (def.isRoad and (def.roadRange or 1) or Config.NeighborMaxRange)
+	local r = range or ((def.isRoad or def.isRail) and (def.roadRange or 1) or Config.NeighborMaxRange)
 	local done = {}
 	for x = gx - r, gx + def.cells[1] - 1 + r do
 		for z = gz - r, gz + def.cells[2] - 1 + r do
@@ -673,6 +713,13 @@ local function recalcNear(s: State, def, gx: number, gz: number, range: number?)
 		end
 	end
 	sumIncome(s)
+	-- Kreeg een station net spoor (of raakte het dat kwijt)? Dan veranderen de buren tot ver weg.
+	while #s.wissel > 0 do
+		local st = table.remove(s.wissel)
+		if s.occ[key(st.gx, st.gz)] == st then
+			recalcNear(s, st.def, st.gx, st.gz)
+		end
+	end
 end
 
 local function isFacing(f: any): boolean
@@ -816,7 +863,7 @@ local function addBuilding(s: State, def, gx: number, gz: number, skipRecalc: bo
 	model:SetAttribute("GZ", gz)
 	model.Parent = s.folder
 	s.cur = model
-	if def.cat == Config.CatPower or def.isRoad then
+	if def.cat == Config.CatPower or def.isRoad or def.isRail then
 		facing, fixed = 0, false
 		if def.cat == Config.CatPower then
 			buildInfra(s, def, gx, gz)
@@ -841,13 +888,20 @@ local function addBuilding(s: State, def, gx: number, gz: number, skipRecalc: bo
 	if not def.isRoad then
 		autosWegUit(s, def, gx, gz)
 	end
-	if def.isRoad then
+	if def.isRoad or def.isRail then
 		redrawRoadsAround(s, gx, gz)
 	end
 	if not skipRecalc then
 		recalcNear(s, def, gx, gz)
 	end
 	return rec
+end
+
+-- Spoorwegovergang aan of uit op een weg. De weg blijft, het spoor loopt erdoorheen.
+local function zetOverweg(s: State, rec, aan: boolean)
+	rec.spoor = aan or nil
+	rec.model:SetAttribute("Spoor", aan or nil)
+	redrawRoadsAround(s, rec.gx, rec.gz)
 end
 
 -- Opslaan -----------------------------------------------------------------------
@@ -863,7 +917,8 @@ local function save(player: Player)
 	local buildingList = {}
 	for _, rec in s.list do
 		-- f = richting van de voordeur, m = 1 als de speler die zelf heeft gekozen
-		table.insert(buildingList, { id = rec.id, gx = rec.gx, gz = rec.gz, f = rec.facing, m = rec.fixed and 1 or 0 })
+		-- s = 1: op deze weg ligt ook spoor (een overweg)
+		table.insert(buildingList, { id = rec.id, gx = rec.gx, gz = rec.gz, f = rec.facing, m = rec.fixed and 1 or 0, s = rec.spoor and 1 or nil })
 	end
 	local data = { coins = s.coins, parcels = parcelList, buildings = buildingList }
 	for _ = 1, 3 do
@@ -940,6 +995,7 @@ local function setup(player: Player)
 		stroomNodig = 0,
 		noRoad = 0,
 		roadUndo = {},
+		wissel = {},
 		autos = {},
 	}
 	states[player] = s
@@ -1028,7 +1084,10 @@ local function setup(player: Player)
 				end
 				def = Gebouwen.Voetafdruk(def, f)
 				if footprintOk(s, def, gx, gz) then
-					addBuilding(s, def, gx, gz, true, f, fixed)
+					local rec = addBuilding(s, def, gx, gz, true, f, fixed)
+					if b.s == 1 and def.isRoad then
+						zetOverweg(s, rec, true)
+					end
 				else
 					-- Past niet meer (bijvoorbeeld omdat een gebouw groter is geworden): geld terug.
 					refund += def.cost
@@ -1072,6 +1131,8 @@ local function throttled(s: State): boolean
 	return false
 end
 
+local legSpoor -- (hieronder) spoor leggen over een rij vakjes
+
 placeFn.OnServerInvoke = function(player, id, worldPos, facing)
 	local s = states[player]
 	if not s or typeof(id) ~= "string" or typeof(worldPos) ~= "Vector3" then
@@ -1087,6 +1148,12 @@ placeFn.OnServerInvoke = function(player, id, worldPos, facing)
 	if Config.GetTier(s.pop) < def.tier then
 		return false, "Nog niet ontgrendeld"
 	end
+	if def.isRail then
+		-- Een stukje spoor (tikken op een telefoon): zelfde als slepen over één vakje
+		local ok, msg = legSpoor(s, { { Config.SnapCell(def, worldPos.X, worldPos.Z) } })
+		push(player, s)
+		return ok, msg
+	end
 	-- Richting: zelf gekozen (0-3) of automatisch met de voorgevel naar de weg.
 	-- Bij -X/+X staat een niet-vierkant gebouw dwars en wisselen de vakjes (3x1 wordt 1x3).
 	local gx, gz
@@ -1099,8 +1166,10 @@ placeFn.OnServerInvoke = function(player, id, worldPos, facing)
 		def = Gebouwen.Voetafdruk(def, facing)
 		gx, gz = Config.SnapCell(def, worldPos.X, worldPos.Z)
 	else
+		-- (een station kijkt met het perron naar het spoor, de rest met de deur naar de weg)
+		local naar = def.needsRail and isRailAt or isRoadAt
 		facing, def, gx, gz = Gebouwen.KiesRichting(def, worldPos.X, worldPos.Z, function(x, z)
-			return isRoadAt(s, x, z)
+			return naar(s, x, z)
 		end)
 	end
 	local cost = Landschap.Kosten(def, gx, gz) -- een weg over water (brug) is duurder
@@ -1115,6 +1184,11 @@ placeFn.OnServerInvoke = function(player, id, worldPos, facing)
 		return isRoadAt(s, x, z)
 	end) then
 		return false, "Bouw eerst een weg ernaast"
+	end
+	if def.needsRail and not Vervoer.HasRail(def, gx, gz, function(x, z)
+		return isRailAt(s, x, z)
+	end) then
+		return false, "Leg eerst spoor ernaast (het perron komt aan de spoorkant)"
 	end
 	s.coins -= cost
 	local rec = addBuilding(s, def, gx, gz, nil, facing, fixed)
@@ -1146,7 +1220,7 @@ local function removeRec(s: State, rec, skipRecalc: boolean?)
 	end
 	rec.model:Destroy()
 	table.remove(s.list, table.find(s.list, rec))
-	if def.isRoad then
+	if def.isRoad or def.isRail then
 		redrawRoadsAround(s, rec.gx, rec.gz)
 	end
 	if not skipRecalc then
@@ -1179,11 +1253,25 @@ undoRoadsFn.OnServerInvoke = function(player)
 		local removed, refund = 0, 0
 		local x0, z0, x1, z1 = math.huge, math.huge, -math.huge, -math.huge
 		for _, rec in batch do
+			if rec.overweg then
+				-- Spoor over een weg gelegd: de overweg gaat weer weg, de weg blijft
+				local weg = rec.overweg
+				if s.occ[key(weg.gx, weg.gz)] == weg and weg.spoor then
+					zetOverweg(s, weg, false)
+					refund += Vervoer.OverwegKosten
+					removed += 1
+					x0, z0 = math.min(x0, weg.gx), math.min(z0, weg.gz)
+					x1, z1 = math.max(x1, weg.gx), math.max(z1, weg.gz)
+				end
 			-- Alleen als die weg er nog ligt (niet al gesloopt)
-			if s.occ[key(rec.gx, rec.gz)] == rec then
+			elseif s.occ[key(rec.gx, rec.gz)] == rec then
+				local hadSpoor = rec.spoor
 				removeRec(s, rec, true)
 				refund += Landschap.Kosten(rec.def, rec.gx, rec.gz)
 				removed += 1
+				if hadSpoor then
+					addBuilding(s, Config.ById.Rail, rec.gx, rec.gz, true) -- het spoor blijft liggen
+				end
 				x0, z0 = math.min(x0, rec.gx), math.min(z0, rec.gz)
 				x1, z1 = math.max(x1, rec.gx), math.max(z1, rec.gz)
 			end
@@ -1192,7 +1280,7 @@ undoRoadsFn.OnServerInvoke = function(player)
 			recalcNear(s, { cells = { x1 - x0 + 1, z1 - z0 + 1 } }, x0, z0, 2)
 			s.coins += refund
 			push(player, s)
-			return true, removed .. " stukken weg weggehaald (+" .. refund .. ")"
+			return true, removed .. " stukken weggehaald (+" .. refund .. ")"
 		end
 	end
 	return false, "Niets om ongedaan te maken"
@@ -1214,7 +1302,14 @@ demolishFn.OnServerInvoke = function(player, worldPos)
 	local def = rec.def
 	local refund = math.floor(Landschap.Kosten(def, rec.gx, rec.gz) * 0.5)
 	s.coins += refund
+	local hadSpoor = rec.spoor
 	removeRec(s, rec)
+	if hadSpoor then
+		-- Een overweg slopen: eerst gaat de weg weg, het spoor blijft liggen
+		addBuilding(s, Config.ById.Rail, rec.gx, rec.gz)
+		push(player, s)
+		return true, def.name .. " gesloopt, het spoor blijft (+" .. refund .. ")"
+	end
 	push(player, s)
 	return true, def.name .. " gesloopt (+" .. refund .. ")"
 end
@@ -1253,10 +1348,16 @@ roadsFn.OnServerInvoke = function(player, cells, roadId)
 			end
 			-- Ligt er al een andere soort weg? Dan vervangen we die (oude weg: geld terug).
 			local old = s.occ[key(gx, gz)]
+			local metSpoor = false
 			if old and old.def.isRoad and old.def ~= def then
+				metSpoor = old.spoor == true -- een overweg blijft een overweg
 				s.coins += Landschap.Kosten(old.def, old.gx, old.gz)
 				removeRec(s, old, true)
 				replaced += 1
+			elseif old and old.def.isRail and Landschap.Soort(gx, gz) ~= "water" then
+				-- Weg over het spoor: daar komt een spoorwegovergang
+				metSpoor = true
+				removeRec(s, old, true)
 			end
 			local fits, reason = footprintOk(s, def, gx, gz)
 			if fits then
@@ -1265,7 +1366,11 @@ roadsFn.OnServerInvoke = function(player, cells, roadId)
 				if cost ~= def.cost then
 					bridges += 1
 				end
-				table.insert(placedRecs, addBuilding(s, def, gx, gz, true))
+				local nieuw = addBuilding(s, def, gx, gz, true)
+				if metSpoor then
+					zetOverweg(s, nieuw, true)
+				end
+				table.insert(placedRecs, nieuw)
 				table.insert(placedCells, { gx, gz })
 				placed += 1
 			else
@@ -1294,6 +1399,98 @@ roadsFn.OnServerInvoke = function(player, cells, roadId)
 		return true, placed .. " stukken weg aangelegd, waarvan " .. bridges .. " brug (-" .. spent .. ")"
 	end
 	return true, placed .. " stukken " .. def.name .. " aangelegd (-" .. spent .. ")"
+end
+
+-- Spoor leggen ------------------------------------------------------------------------------
+-- Net als een weg: slepen over vakjes. Over water wordt het een spoorbrug, over een weg een overweg.
+legSpoor = function(s: State, cells): (boolean, string)
+	local def = Config.ById.Rail
+	if Config.GetTier(s.pop) < def.tier then
+		return false, "Spoor kan vanaf " .. Config.Tiers[def.tier].name
+	end
+	local placed, overwegen, bruggen, spent = 0, 0, 0, 0
+	local why = nil
+	local recs, gedaan = {}, {}
+	for i, cell in ipairs(cells) do
+		if i > 200 then
+			break
+		end
+		if type(cell) == "table" and isInt(cell[1]) and isInt(cell[2]) then
+			local gx, gz = cell[1], cell[2]
+			local old = s.occ[key(gx, gz)]
+			if old and old.def.isRoad and not old.spoor then
+				if Landschap.Soort(gx, gz) == "water" then
+					why = why or "Geen overweg op een brug"
+				elseif s.coins < Vervoer.OverwegKosten then
+					why = "Te weinig munten"
+					break
+				else
+					s.coins -= Vervoer.OverwegKosten
+					spent += Vervoer.OverwegKosten
+					zetOverweg(s, old, true)
+					table.insert(recs, { overweg = old })
+					table.insert(gedaan, { gx, gz })
+					overwegen += 1
+				end
+			elseif old and (old.def.isRail or old.spoor) then
+				-- hier ligt al spoor
+			else
+				local cost = Landschap.Kosten(def, gx, gz)
+				if s.coins < cost then
+					why = "Te weinig munten"
+					break
+				end
+				local fits, reason = footprintOk(s, def, gx, gz)
+				if fits then
+					s.coins -= cost
+					spent += cost
+					if cost ~= def.cost then
+						bruggen += 1
+					end
+					table.insert(recs, addBuilding(s, def, gx, gz, true))
+					table.insert(gedaan, { gx, gz })
+					placed += 1
+				else
+					why = why or reason
+				end
+			end
+		end
+	end
+	rememberRoads(s, recs)
+	if #gedaan == 0 then
+		return false, why or "Hier kan geen spoor"
+	end
+	local x0, z0, x1, z1 = math.huge, math.huge, -math.huge, -math.huge
+	for _, c in gedaan do
+		x0, z0 = math.min(x0, c[1]), math.min(z0, c[2])
+		x1, z1 = math.max(x1, c[1]), math.max(z1, c[2])
+	end
+	recalcNear(s, { cells = { x1 - x0 + 1, z1 - z0 + 1 } }, x0, z0, 1)
+	local msg = placed .. " stukken spoor"
+	if bruggen > 0 then
+		msg ..= ", waarvan " .. bruggen .. " brug"
+	end
+	if overwegen > 0 then
+		msg ..= " en " .. overwegen .. (overwegen == 1 and " overweg" or " overwegen")
+	end
+	return true, msg .. " (-" .. spent .. ")"
+end
+
+local railsFn = Instance.new("RemoteFunction")
+railsFn.Name = "PlaceRails"
+railsFn.Parent = remotes
+
+railsFn.OnServerInvoke = function(player, cells)
+	local s = states[player]
+	if not s or type(cells) ~= "table" then
+		return false, "Ongeldig verzoek"
+	end
+	if throttled(s) then
+		return false, "Rustig aan"
+	end
+	local ok, msg = legSpoor(s, cells)
+	push(player, s)
+	return ok, msg
 end
 
 buyFn.OnServerInvoke = function(player, px, pz)

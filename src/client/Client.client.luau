@@ -9,6 +9,8 @@ local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Co
 local Gebouwen = require(ReplicatedStorage.Shared:WaitForChild("Gebouwen"))
 local Landschap = require(ReplicatedStorage.Shared:WaitForChild("Landschap"))
 local Geluid = require(ReplicatedStorage.Shared:WaitForChild("Geluid"))
+-- Vervoer voegt het tabblad "Vervoer" toe (spoor, station, bus, parkeren): eerst laden, dan het menu maken
+local Vervoer = require(ReplicatedStorage.Shared:WaitForChild("Vervoer"))
 Gebouwen.NachtLichten() -- 's nachts gaan de ramen branden
 local remotes = ReplicatedStorage:WaitForChild("CityRemotes")
 local parcels = workspace:WaitForChild("Parcels")
@@ -289,7 +291,7 @@ local function selectBuilding(def)
 	clearGhost()
 	mode, selected = "build", def
 	makeGhost(Vector3.new(def.cells[1] * Config.CellSize, math.max(def.height, 0.6), def.cells[2] * Config.CellSize))
-	if not def.isRoad and def.cat ~= Config.CatPower then
+	if not def.isRoad and not def.isRail and def.cat ~= Config.CatPower then
 		-- Deurtje + pijl op de grond: zo zie je welke kant de voordeur op komt
 		local m = Instance.new("Model")
 		m.Name = "Voordeur"
@@ -384,7 +386,9 @@ local function refreshUI()
 			elseif def.use > 0 then
 				extra = "\n⚡ -" .. fmt(def.use)
 			end
-			if def.isRoad then
+			if def.isRail then
+				b.Text = string.format("%s · 💰 %s\nOver een weg: overweg\nSlepen · rechts = terug", def.name, fmt(def.cost))
+			elseif def.isRoad then
 				b.Text = string.format("%s · 💰 %s\n%s\nSlepen · rechts = terug", def.name, fmt(def.cost), def.desc or "")
 			elseif def.income > 0 then
 				b.Text = string.format("%s\n💰 %s · +%s/s%s", def.name, fmt(def.cost), fmt(def.income), extra)
@@ -553,7 +557,8 @@ local function getOcc()
 			end
 			local gx, gz = m:GetAttribute("GX"), m:GetAttribute("GZ")
 			if def and gx and gz then
-				local rec = { def = def, gx = gx, gz = gz, model = m }
+				-- spoor = een overweg op deze weg; actief = false bij een station zonder spoor
+				local rec = { def = def, gx = gx, gz = gz, model = m, spoor = m:GetAttribute("Spoor"), actief = m:GetAttribute("Actief") }
 				for x = gx, gx + def.cells[1] - 1 do
 					for z = gz, gz + def.cells[2] - 1 do
 						occ[x .. "," .. z] = rec
@@ -573,6 +578,19 @@ end
 local function isRoadCell(x: number, z: number): boolean
 	local rec = lookup(x, z)
 	return rec ~= nil and rec.def.isRoad == true
+end
+
+local function isRailCell(x: number, z: number): boolean
+	local rec = lookup(x, z)
+	return rec ~= nil and (rec.def.isRail == true or rec.spoor == true)
+end
+
+-- Kun je hier een overweg maken? (spoor over een weg, of een weg over het spoor)
+local function kruising(here, def, gx: number, gz: number): boolean
+	if not here or Landschap.Soort(gx, gz) == "water" then
+		return false
+	end
+	return (def.isRail == true and here.def.isRoad == true and not here.spoor) or (def.isRoad == true and here.def.isRail == true)
 end
 
 -- Weg slepen: elk vakje waar je overheen gaat wordt weg.
@@ -601,11 +619,19 @@ local function addDragCell(gx: number, gz: number)
 	p.Position = Vector3.new((gx + 0.5) * cs, 0.5, (gz + 0.5) * cs)
 	-- Een andere soort weg mag je overbouwen (die wordt dan vervangen)
 	local here = lookup(gx, gz)
-	local free = (here == nil or (here.def.isRoad and here.def ~= selected)) and owns(Config.ParcelOfCell(gx), Config.ParcelOfCell(gz)) and Landschap.Past(selected, gx, gz)
+	local kruis = kruising(here, selected, gx, gz)
+	local vervang = here ~= nil and here.def.isRoad and selected.isRoad and here.def ~= selected
+	local free = (here == nil or vervang or kruis) and owns(Config.ParcelOfCell(gx), Config.ParcelOfCell(gz)) and Landschap.Past(selected, gx, gz)
 	local brug = Landschap.Soort(gx, gz) == "water"
-	dragCost += Landschap.Kosten(selected, gx, gz)
-	-- Groen = weg, blauw = brug over water, rood = kan niet
-	p.Color = not free and Color3.fromRGB(255, 80, 80) or (brug and Color3.fromRGB(80, 180, 255) or Color3.fromRGB(80, 255, 120))
+	if kruis and selected.isRail then
+		dragCost += Vervoer.OverwegKosten
+	elseif here == nil or vervang or kruis then
+		dragCost += Landschap.Kosten(selected, gx, gz)
+	end
+	-- Groen = weg/spoor, blauw = brug over water, geel = overweg, rood = kan niet
+	p.Color = not free and Color3.fromRGB(255, 80, 80)
+		or (kruis and Color3.fromRGB(255, 220, 60))
+		or (brug and Color3.fromRGB(80, 180, 255) or Color3.fromRGB(80, 255, 120))
 	p.Parent = dragFolder
 end
 
@@ -695,16 +721,23 @@ local function updatePreview(def, gx: number, gz: number)
 		infoLabel.TextColor3 = RED
 		return
 	end
-	if def.isRoad and Landschap.Soort(gx, gz) == "water" then
-		infoLabel.Text = "🌉 Brug over het water: " .. Landschap.BrugKosten .. " munten per stuk"
+	if (def.isRoad or def.isRail) and Landschap.Soort(gx, gz) == "water" then
+		infoLabel.Text = "🌉 Brug over het water: " .. Landschap.Kosten(def, gx, gz) .. " munten per stuk"
 		infoLabel.TextColor3 = Color3.fromRGB(140, 210, 255)
+		return
+	end
+	if kruising(lookup(gx, gz), def, gx, gz) then
+		infoLabel.Text = "🚦 Spoorwegovergang" .. (def.isRail and (": " .. Vervoer.OverwegKosten .. " munten") or "")
+		infoLabel.TextColor3 = Color3.fromRGB(255, 220, 60)
 		return
 	end
 	local mult, found = Config.NeighborEffects(def, gx, gz, lookup)
 	local lines = {}
 	local shown = 0
-	if not def.isRoad and not Config.HasRoad(def, gx, gz, isRoadCell) then
+	if not def.isRoad and not def.isRail and not Config.HasRoad(def, gx, gz, isRoadCell) then
 		table.insert(lines, "🚧 Geen weg ernaast!")
+	elseif def.needsRail and not Vervoer.HasRail(def, gx, gz, isRailCell) then
+		table.insert(lines, "🚧 Geen spoor ernaast! Het perron komt aan de spoorkant")
 	end
 	local range, rangeName = Config.ServiceRange(def)
 	if range > 0 then
@@ -739,7 +772,7 @@ local function updatePreview(def, gx: number, gz: number)
 		infoLabel.Text = ""
 		return
 	end
-	if lines[1] == "🚧 Geen weg ernaast!" then
+	if string.find(lines[1], "Geen ", 1, true) then
 		infoLabel.Text = table.concat(lines, "\n")
 		infoLabel.TextColor3 = RED
 		return
@@ -768,14 +801,15 @@ RunService.RenderStepped:Connect(function()
 		-- Richting kiezen: zelf gedraaid, of automatisch met de voorgevel naar de weg.
 		-- def wordt de voetafdruk op het land (bij -X/+X wisselen de vakjes).
 		local def, gx, gz, f = selected, 0, 0, 0
-		if selected.isRoad or selected.cat == Config.CatPower then
+		if selected.isRoad or selected.isRail or selected.cat == Config.CatPower then
 			gx, gz = Config.SnapCell(def, p.X, p.Z)
 		elseif chosenFacing() then
 			f = chosenFacing() :: number
 			def = Gebouwen.Voetafdruk(selected, f)
 			gx, gz = Config.SnapCell(def, p.X, p.Z)
 		else
-			f, def, gx, gz = Gebouwen.KiesRichting(selected, p.X, p.Z, isRoadCell)
+			-- een station kijkt met het perron naar het spoor
+			f, def, gx, gz = Gebouwen.KiesRichting(selected, p.X, p.Z, selected.needsRail and isRailCell or isRoadCell)
 		end
 		local size = Vector3.new(def.cells[1] * cs, ghost.Size.Y, def.cells[2] * cs)
 		if ghost.Size ~= size then
@@ -786,7 +820,7 @@ RunService.RenderStepped:Connect(function()
 			end
 		end
 		ghost.Position = Vector3.new((gx + def.cells[1] / 2) * cs, ghost.Size.Y / 2 + 0.2, (gz + def.cells[2] / 2) * cs)
-		local roadOk = def.isRoad or Config.HasRoad(def, gx, gz, isRoadCell)
+		local roadOk = def.isRoad or def.isRail or (Config.HasRoad(def, gx, gz, isRoadCell) and (not def.needsRail or Vervoer.HasRail(def, gx, gz, isRailCell)))
 		local landOk = Landschap.Past(def, gx, gz)
 		ghost.Color = (footprintOwned(def, gx, gz) and landOk and state.coins >= Landschap.Kosten(def, gx, gz) and roadOk) and GREEN or RED
 		if rangePart then
@@ -801,10 +835,10 @@ RunService.RenderStepped:Connect(function()
 			doorMarker.Deur.CFrame = CFrame.lookAt(deur, deur + dir)
 			doorMarker.Pijl.CFrame = CFrame.lookAt(pijl, pijl + dir)
 		end
-		if dragging and def.isRoad then
+		if dragging and (def.isRoad or def.isRail) then
 			dragTo(gx, gz)
 			if infoLabel then
-				infoLabel.Text = string.format("%d stukken weg · 💰 %s", #dragCells, fmt(dragCost))
+				infoLabel.Text = string.format("%d stukken %s · 💰 %s", #dragCells, def.isRail and "spoor" or "weg", fmt(dragCost))
 				infoLabel.TextColor3 = state.coins >= dragCost and GREEN or RED
 			end
 		else
@@ -845,7 +879,7 @@ local rightStart: Vector2? = nil
 local rightTime = 0
 
 local function roadMode(): boolean
-	return mode == "build" and selected ~= nil and selected.isRoad == true
+	return mode == "build" and selected ~= nil and (selected.isRoad == true or selected.isRail == true)
 end
 
 UserInputService.InputBegan:Connect(function(input, processed)
@@ -867,7 +901,7 @@ UserInputService.InputBegan:Connect(function(input, processed)
 		clearGhost()
 	elseif input.KeyCode == Enum.KeyCode.R and doorMarker then
 		rotate()
-	elseif input.UserInputType == Enum.UserInputType.MouseButton1 and mode == "build" and selected and selected.isRoad then
+	elseif input.UserInputType == Enum.UserInputType.MouseButton1 and mode == "build" and selected and (selected.isRoad or selected.isRail) then
 		-- Weg: muis ingedrukt houden en slepen, loslaten om te bouwen
 		lastTouch = nil
 		clearDrag()
@@ -901,7 +935,12 @@ UserInputService.InputEnded:Connect(function(input, processed)
 		local cells = dragCells
 		clearDrag()
 		if #cells > 0 then
-			local ok, msg = remotes:WaitForChild("PlaceRoads"):InvokeServer(cells, selected and selected.id)
+			local ok, msg
+			if selected and selected.isRail then
+				ok, msg = remotes:WaitForChild("PlaceRails"):InvokeServer(cells)
+			else
+				ok, msg = remotes:WaitForChild("PlaceRoads"):InvokeServer(cells, selected and selected.id)
+			end
 			Geluid.Actie("road", ok)
 			if msg then
 				showToast(msg, ok)

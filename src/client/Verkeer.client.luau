@@ -11,6 +11,7 @@ local RunService = game:GetService("RunService")
 local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
 local Autos = require(ReplicatedStorage.Shared:WaitForChild("Autos"))
 local Geluid = require(ReplicatedStorage.Shared:WaitForChild("Geluid"))
+local Vervoer = require(ReplicatedStorage.Shared:WaitForChild("Vervoer")) -- treinen en bussen (overwegen)
 local remotes = ReplicatedStorage:WaitForChild("CityRemotes")
 local player = Players.LocalPlayer
 
@@ -274,6 +275,10 @@ RunService.Heartbeat:Connect(function(dt)
 			if not groenVoor(volgend.X, volgend.Z, a.uit) then
 				wacht = true
 			end
+		end
+		-- Overweg dicht (er komt een trein) of een bus vlak voor ons? Dan wachten.
+		if not wacht and not a.weg then
+			wacht = Vervoer.MoetWachten(a.cell, a.uit, a.t, a.cf)
 		end
 		if (not a.weg or a.zicht > 0) and not wacht then
 			a.t += SNELHEID * dt / lengte

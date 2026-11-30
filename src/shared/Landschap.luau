@@ -102,7 +102,7 @@ function Landschap.Past(def, gx: number, gz: number): (boolean, string?)
 			local s = Landschap.Soort(x, z)
 			if s == "heuvel" then
 				return false, "Te steil, hier liggen heuvels"
-			elseif s == "water" and not def.isRoad then
+			elseif s == "water" and not (def.isRoad or def.isRail) then
 				return false, "Hier is water. Een weg kan er wel overheen!"
 			end
 		end
@@ -112,8 +112,8 @@ end
 
 -- Wat kost dit gebouw op deze plek? Een weg over water is een brug en kost meer.
 function Landschap.Kosten(def, gx: number, gz: number): number
-	if def.isRoad and Landschap.Soort(gx, gz) == "water" then
-		return Landschap.BrugKosten
+	if (def.isRoad or def.isRail) and Landschap.Soort(gx, gz) == "water" then
+		return def.brugKosten or Landschap.BrugKosten
 	end
 	return def.cost
 end
