@@ -577,8 +577,10 @@ function Kit:tuin(deurX: number, o)
 	-- pad van de voordeur naar de straat
 	self:detail("Tuinpad", 1.4, 0.34, o.padLengte or 2.2, deurX, 0.17, -d / 2 + (o.padLengte or 2.2) / 2, rgb(215, 200, 170), M.Pebble)
 	-- haag langs de zijkanten (en achter)
-	for _, s in { -1, 1 } do
-		self:detail("Haag", 0.6, 1, d - 1.4, s * (w / 2 - 0.3), 0.5, 0.4, haag, M.Grass)
+	if o.zijHaag ~= false then
+		for _, s in { -1, 1 } do
+			self:detail("Haag", 0.6, 1, d - 1.4, s * (w / 2 - 0.3), 0.5, 0.4, haag, M.Grass)
+		end
 	end
 	if o.achter ~= false then
 		self:detail("Haag", w, 1, 0.6, 0, 0.5, d / 2 - 0.3, haag, M.Grass)
@@ -957,19 +959,36 @@ function Types.House(k)
 	end
 end
 
+-- Bungalow: laag en breed, één verdieping, flauw dak met een groot overstek.
+-- (De hoogte uit Config telt hier niet: een bungalow blijft altijd laag.)
 function Types.Bungalow(k)
-	local deurX = -1.7
-	k:tuin(deurX, { padLengte = 2.1 })
-	k:krimp(2, 0.9, 0.7)
-	local w, h, v = k.w, k.h, k.v
-	local hw = math.max(3.8, h * 0.66)
-	k:sokkel(0.5)
-	k:muur(hw, nil, v % 3 == 0 and M.WoodPlanks or nil)
-	k:deur(deurX, { breed = 1.4, hoog = math.min(3.2, hw - 0.4), kleur = kies(k, { KLEUR.deur, rgb(70, 120, 150), rgb(200, 170, 80) }) })
-	k:raam(1.1, hw * 0.55, 2.4, 1.6, { kruis = true, bank = true })
-	k:raam(0, hw * 0.55, 1.6, 1.5, { zij = true, kruis = true })
-	k:zadeldak(hw, math.max(1.8, h - hw + 0.8), { over = 0.6 })
-	k:schoorsteen(-w * 0.25, 1, hw, h + 1.2)
+	local v = k.v
+	local deurX = -1.9
+	k:tuin(deurX, { padLengte = 1.9, zijHaag = false })
+	k:krimp(1.9, 0.3, 0.5)
+	local w, d = k.w, k.d
+	local hw = 3.2
+	k:sokkel(0.4)
+	local mat = ({ M.WoodPlanks, M.Brick, M.SmoothPlastic })[v % 3 + 1]
+	k:muur(hw, nil, mat)
+	k:deur(deurX, { breed = 1.3, hoog = 2.6, kleur = kies(k, { KLEUR.deur, rgb(70, 120, 150), rgb(200, 170, 80) }) })
+	-- breed panoramaraam en een lang smal raam aan de zijkant
+	k:raam(1.2, 1.75, 3, 1.4, { kruis = true, bank = true })
+	k:raam(-0.4, 1.9, 2.4, 1.1, { zij = true, kruis = true })
+	if v % 2 == 0 then
+		-- flauw zadeldak met groot overstek
+		k:zadeldak(hw, 1.3, { over = 0.8 })
+	else
+		-- plat dak met brede dakrand (moderne bungalow)
+		k:detail("Daklijst", w + 1.5, 0.25, d + 1.5, 0, hw + 0.12, 0, KLEUR.kozijn)
+		k:blok("Dak", w + 1.3, 0.45, d + 1.3, 0, hw + 0.47, 0, k.roof)
+	end
+	-- overdekt stoepje bij de deur met een paaltje
+	k:detail("Paaltje", 0.25, hw - 0.1, 0.25, deurX - 0.9, (hw - 0.1) / 2, -d / 2 - 1.1, KLEUR.kozijn)
+	k:detail("Afdakje", 2.4, 0.25, 1.4, deurX, hw - 0.05, -d / 2 - 0.65, k.roof)
+	if v % 3 ~= 2 then
+		k:schoorsteen(w * 0.3, d * 0.2, hw, hw + 2.6)
+	end
 end
 
 function Types.Villa(k)
