@@ -497,6 +497,30 @@ local KLEUR = {
 }
 Gebouwen.Kleur = KLEUR
 
+-- Bouwstijl per uitvoering, afgeleid van het bijvoeglijk naamwoord in Config (ADJECTIVES):
+-- 0 Klassiek, 1 Gezellig, 2 Modern, 3 Zonnig, 4 Retro, 5 Chique, 6 Knus, 7 Fleurig, 8 Strak,
+-- 9 Landelijk, 10 Stads, 11 Luxe, 12 Oud, 13 Nieuw, 14 Groot, 15 Compact, 16 Trots, 17 Vrolijk,
+-- 18 Statig, 19 Speels, 20 Elegant, 21 Robuust, 22 Koninklijk, 23 Futuristisch, 24 Legendarisch
+local STIJL_VAN = {
+	[0] = "klassiek", "landelijk", "modern", "vrolijk", "vrolijk", "klassiek", "landelijk", "vrolijk", "modern",
+	"landelijk", "modern", "klassiek", "landelijk", "modern", "klassiek", "modern", "klassiek", "vrolijk",
+	"klassiek", "vrolijk", "modern", "landelijk", "klassiek", "futur", "futur",
+}
+function Gebouwen.Stijl(variant: number): string
+	return STIJL_VAN[variant] or "klassiek"
+end
+
+-- Wat de stijl verandert aan gebouwen zonder eigen stijlontwerp (winkels, voorzieningen...)
+local STIJL_KOZIJN = {
+	klassiek = KLEUR.kozijn,
+	landelijk = rgb(40, 95, 60),
+	modern = rgb(45, 45, 50),
+	vrolijk = nil, -- per uitvoering een vrolijke kleur, zie Kit:raam
+	futur = rgb(235, 245, 255),
+}
+local STIJL_MUUR = { landelijk = M.WoodPlanks, modern = M.Concrete }
+local VROLIJKE_KOZIJNEN = { rgb(255, 120, 150), rgb(90, 200, 255), rgb(255, 210, 60), rgb(150, 230, 120), rgb(200, 140, 255) }
+
 -- Kit: de bouwdoos voor één gebouw ------------------------------------------------
 local Kit = {}
 Kit.__index = Kit
@@ -530,6 +554,7 @@ function Kit.new(def, gx: number, gz: number, parent: Instance, richting: number
 	k.roof = def.roof or def.color:Lerp(BLACK, 0.4)
 	k.trim = def.color:Lerp(BLACK, 0.35)
 	k.ramen = 0
+	k.stijl = Gebouwen.Stijl(k.v)
 	-- Onzichtbaar ankerpunt in het midden: hier hangen bordjes (zoals "Geen weg!") aan.
 	local anker = Instance.new("Part")
 	anker.Name = "Anker"
@@ -593,6 +618,13 @@ function Kit:tuin(deurX: number, o)
 	links, rechts = deurX + 0.8, w / 2
 	if rechts - links > 0.3 then
 		self:detail("Hekje", rechts - links, 0.8, 0.2, (links + rechts) / 2, 0.55, -d / 2 + 0.15, hek)
+	end
+	if o.futur then
+		-- gloeiende paaltjes langs het pad in plaats van bloemen
+		for _, s in { -1, 1 } do
+			self:detail("Lichtpaal", 0.3, 0.8, 0.3, deurX + s * 1, 0.55, -d / 2 + 1, rgb(0, 230, 255), M.Neon)
+		end
+		return
 	end
 	-- bloemen en een brievenbus
 	local bloemen = { rgb(255, 110, 150), rgb(255, 215, 70), rgb(170, 120, 255), rgb(255, 150, 60) }
@@ -663,7 +695,7 @@ function Kit:sokkel(hoog: number?, kleur: Color3?)
 end
 
 function Kit:muur(hoog: number, kleur: Color3?, material: Enum.Material?)
-	return self:blok("Muur", self.w, hoog, self.d, 0, hoog / 2, 0, kleur or self.wall, material)
+	return self:blok("Muur", self.w, hoog, self.d, 0, hoog / 2, 0, kleur or self.wall, material or STIJL_MUUR[self.stijl])
 end
 
 -- Raam met kozijn dat door het gebouw steekt (voor + achter, of met o.zij links + rechts).
@@ -682,7 +714,9 @@ function Kit:raam(pos: number, y: number, rb: number, rh: number, o)
 			return self:detail(name, b, hg, dd, p, yy, mid, color, mat)
 		end
 	end
-	local kozijn = o.kozijn or KLEUR.kozijn
+	local kozijn = o.kozijn or STIJL_KOZIJN[self.stijl]
+		or (self.stijl == "vrolijk" and VROLIJKE_KOZIJNEN[self.v % #VROLIJKE_KOZIJNEN + 1])
+		or KLEUR.kozijn
 	stuk("Kozijn", rb + 0.5, rh + 0.5, diep + 0.2, pos, y, kozijn)
 	self:licht(stuk("Raam", rb, rh, diep + 0.3, pos, y, o.glas or KLEUR.glas, M.Glass))
 	if o.kruis then
@@ -816,7 +850,10 @@ end
 function Kit:platDak(y: number, o)
 	o = o or {}
 	local w, d = self.w, self.d
-	local rk = o.rand or self.trim
+	local rk = o.rand or (self.stijl == "modern" and rgb(45, 45, 50))
+		or (self.stijl == "vrolijk" and VROLIJKE_KOZIJNEN[(self.v + 1) % #VROLIJKE_KOZIJNEN + 1])
+		or (self.stijl == "futur" and WHITE)
+		or self.trim
 	local t = o.randHoog or 1.1
 	self:blok("Dak", w - 0.2, 0.3, d - 0.2, 0, y + 0.15, 0, o.kleur or KLEUR.dakGrijs)
 	self:detail("Dakrand", w + 0.6, t, 0.6, 0, y + t / 2, -d / 2, rk)
@@ -912,6 +949,41 @@ function Kit:portiek(b: number, zuilH: number, n: number, steen: Color3)
 	self:zadeldak(0.8 + zuilH + 1, math.min(3.5, b * 0.18), { nokDiep = true, breed = b + 0.6, diep = 3.2, z = z - 1.5, over = 0.3, gevel = steen, kleur = steen:Lerp(BLACK, 0.15) })
 end
 
+-- Dakkapel op de voorkant van een zadeldak (nok van links naar rechts).
+-- y0/stijg/half: zelfde als bij k:zadeldak (half = halve diepte van het dak).
+function Kit:dakkapel(x: number, y0: number, stijg: number, half: number)
+	local zf = -half * 0.55 -- voorkant van de dakkapel
+	local yb = y0 + stijg * 0.3
+	local hg = 1.8
+	local diep = -zf
+	self:blok("Dakkapel", 1.9, hg, diep, x, yb + hg / 2, zf + diep / 2, self.wall)
+	self:licht(self:detail("Dakkapelraam", 1.2, 1.1, 0.3, x, yb + hg * 0.5, zf - 0.1, KLEUR.glas, M.Glass))
+	self:detail("Dakkapelkozijn", 1.5, 1.4, 0.2, x, yb + hg * 0.5, zf - 0.02, STIJL_KOZIJN[self.stijl] or KLEUR.kozijn)
+	self:zadeldak(yb + hg, 0.9, { nokDiep = true, breed = 1.9, diep = diep, x = x, z = zf + diep / 2, over = 0.25 })
+end
+
+-- Blok met ronde hoeken (voor futuristische gebouwen): 2 blokken en 4 cilinders.
+function Kit:rondBlok(name: string, b: number, hg: number, dd: number, r: number, y0: number, kleur: Color3, mat: Enum.Material?)
+	r = math.min(r, b / 2, dd / 2)
+	self:blok(name, b - 2 * r, hg, dd, 0, y0 + hg / 2, 0, kleur, mat)
+	self:blok(name, b, hg, dd - 2 * r, 0, y0 + hg / 2, 0, kleur, mat)
+	for _, q in { { 1, 1 }, { 1, -1 }, { -1, 1 }, { -1, -1 } } do
+		self:cilinder(name, hg, 2 * r, q[1] * (b / 2 - r), y0, q[2] * (dd / 2 - r), kleur, mat)
+	end
+end
+
+-- Futuristische laag voor gebouwen zonder eigen futuristisch ontwerp:
+-- gloeiende neonrand onderaan, groen dakje en een zwevende ring boven het gebouw.
+function Kit:futurLaag()
+	local neon = ({ rgb(0, 230, 255), rgb(255, 60, 200), rgb(140, 255, 90), rgb(255, 170, 40) })[self.v % 4 + 1]
+	self:detail("Neonrand", self.w + 0.5, 0.25, self.d + 0.5, 0, 0.75, 0, neon, M.Neon)
+	local top = self.top
+	local dia = math.clamp(math.min(self.w, self.d) * 0.8, 3, 12)
+	local ring = self:cilinder("Zweefring", 0.3, dia, 0, top + 2.5, 0, neon, M.Neon, true)
+	ring.Transparency = 0.35
+	self:cilinder("Zweefkern", 0.5, dia * 0.35, 0, top + 2.4, 0, WHITE, M.Glass, true)
+end
+
 Gebouwen.Kit = Kit
 
 -- Gebouwtypes -----------------------------------------------------------------------
@@ -924,125 +996,417 @@ end
 
 -- Wonen ---------------------------------------------------------------------------
 
-function Types.House(k)
-	local v = k.v
-	local deurX = (v % 3 == 2) and -1.2 or 0
-	k:tuin(deurX, { padLengte = 2.2 })
-	k:krimp(2.1, 0.9, 0.8)
-	local w, h = k.w, k.h
-	local hw = math.max(4.4, h * 0.62)
-	local twee = hw >= 7.6
-	local stijg = math.max(2.6, h - hw + 1.5)
-	k:sokkel()
-	k:muur(hw, nil, v % 4 == 1 and M.Brick or nil)
-	local luiken = v % 4 == 3 and k.roof or nil
-	k:deur(deurX, { breed = 1.4, kleur = kies(k, { KLEUR.deur, rgb(60, 110, 70), rgb(160, 50, 50), rgb(60, 80, 140) }) })
-	local yr = twee and 2.3 or math.min(2.4, hw * 0.52)
-	if deurX == 0 then
-		for _, s in { -1, 1 } do
-			k:raam(s * w * 0.33, yr, 1.2, 1.6, { kruis = true, bank = true })
-		end
-	else
-		k:raam(1, yr, 1.6, 1.6, { kruis = true, bank = true, luiken = luiken })
-	end
-	k:raam(0, yr, 1.6, 1.6, { zij = true, kruis = true, bank = true })
-	if twee then
-		k:ramenRij(2, w * 0.6, hw * 0.5 + 2.6, 1.2, 1.5, { kruis = true, luiken = luiken })
-	end
-	local nokDiep = v % 2 == 1
-	k:zadeldak(hw, stijg, { nokDiep = nokDiep })
-	if stijg >= 3 then
-		k:raam(0, hw + stijg * 0.35, 1, 1, { zij = not nokDiep })
-	end
-	if v % 3 ~= 1 then
-		k:schoorsteen(w * 0.25, 0.5, hw, hw + stijg + 1)
-	end
+-- Elk huistype heeft vijf bouwstijlen. Welke stijl een uitvoering krijgt, hangt af van
+-- het bijvoeglijk naamwoord (zie Gebouwen.Stijl): klassiek, landelijk, modern, vrolijk of futuristisch.
+local RIET = rgb(176, 146, 88)
+local NEON = { rgb(0, 230, 255), rgb(255, 60, 200), rgb(140, 255, 90), rgb(255, 170, 40) }
+local VROLIJK = { rgb(255, 120, 150), rgb(90, 200, 255), rgb(255, 210, 60), rgb(150, 230, 120), rgb(200, 140, 255) }
+
+local function neonKleur(k)
+	return NEON[k.v % #NEON + 1]
 end
 
--- Bungalow: laag en breed, één verdieping, flauw dak met een groot overstek.
--- (De hoogte uit Config telt hier niet: een bungalow blijft altijd laag.)
-function Types.Bungalow(k)
+-- Huisje ---------------------------------------------------------------------------
+local HUIS = {}
+
+function HUIS.klassiek(k)
+	local v = k.v
+	local deurX = 0
+	k:tuin(deurX, { padLengte = 2.2 })
+	k:krimp(2.1, 0.9, 0.8)
+	local w, d, h = k.w, k.d, k.h
+	local hw = math.max(4.6, h * 0.62)
+	local stijg = math.max(3, h - hw + 1.8)
+	k:sokkel(0.6, KLEUR.steen:Lerp(BLACK, 0.2))
+	k:muur(hw, nil, M.Brick)
+	k:detail("Lijst", w + 0.3, 0.3, d + 0.3, 0, hw - 0.15, 0, KLEUR.kozijn)
+	k:deur(deurX, { breed = 1.4, kleur = kies(k, { KLEUR.deur, rgb(40, 70, 50), rgb(120, 30, 40) }), afdak = KLEUR.kozijn })
+	for _, s in { -1, 1 } do
+		k:raam(s * w * 0.33, 2.3, 1.1, 1.7, { kruis = true, bank = true })
+	end
+	k:raam(0, 2.3, 1.4, 1.6, { zij = true, kruis = true, bank = true })
+	if hw >= 7.6 then
+		k:ramenRij(3, w * 0.75, hw * 0.5 + 2.6, 1, 1.5, { kruis = true })
+	end
+	k:zadeldak(hw, stijg, { mat = M.Slate })
+	k:dakkapel(0, hw, stijg, d / 2)
+	k:schoorsteen(w * 0.3, 0.6, hw, hw + stijg + 1)
+	k:schoorsteen(-w * 0.3, 0.6, hw, hw + stijg + 1)
+end
+
+function HUIS.landelijk(k)
+	local deurX = -1
+	k:tuin(deurX, { padLengte = 2.2, hek = rgb(150, 110, 70) })
+	k:krimp(2.1, 0.9, 0.8)
+	local w, d, h = k.w, k.d, k.h
+	local hw = 3.8
+	local stijg = math.max(4, h - hw + 2)
+	k:sokkel(0.5, rgb(120, 110, 100))
+	k:muur(hw, k.wall:Lerp(WHITE, 0.55), k.v % 2 == 0 and M.WoodPlanks or M.Plaster)
+	local groen = rgb(40, 95, 60)
+	k:deur(deurX, { breed = 1.4, hoog = 3, kleur = groen })
+	k:detail("Onderdeur", 1.4, 0.15, 0.45, deurX, 1.5, -d / 2 - 0.2, WHITE)
+	k:raam(1.4, 2.1, 1.3, 1.3, { kruis = true, luiken = groen, kozijn = WHITE })
+	k:detail("Bloembak", 1.8, 0.4, 0.5, 1.4, 1.2, -d / 2 - 0.35, rgb(150, 100, 60), M.Wood)
+	k:detail("Bloemen", 1.6, 0.35, 0.4, 1.4, 1.55, -d / 2 - 0.35, kies(k, VROLIJK), M.Grass)
+	k:raam(0, 2.1, 1.3, 1.3, { zij = true, kruis = true, luiken = groen })
+	-- dik rieten dak dat bijna tot de grond komt
+	k:zadeldak(hw, stijg, { over = 0.9, mat = M.Grass, kleur = RIET, nok = rgb(120, 95, 55) })
+	k:raam(0, hw + stijg * 0.3, 0.9, 0.9, { zij = true })
+	k:schoorsteen(-w * 0.28, 0.4, hw, hw + stijg + 0.8)
+	k:bol("Struik", 1.4, w / 2 - 0.3, 0.8, -d / 2 - 1.1, KLEUR.groen, M.Grass)
+end
+
+function HUIS.modern(k)
+	local deurX = -1.6
+	k:tuin(deurX, { padLengte = 2.2, hek = KLEUR.donker })
+	k:krimp(2.1, 0.7, 0.8)
+	local w, d, h = k.w, k.d, k.h
+	local h1 = 3.4
+	local h2 = math.clamp(h - h1, 2.8, 3.6)
+	local donker = rgb(45, 45, 50)
+	local boven = k.v % 2 == 0 and rgb(245, 245, 245) or rgb(60, 62, 70)
+	k:sokkel(0.3, donker)
+	k:blok("Benedenbouw", w, h1, d, 0, h1 / 2, 0, k.wall:Lerp(WHITE, 0.4))
+	k:detail("Houtgevel", 1.6, h1 - 0.3, 0.2, -w / 2 + 0.8, h1 / 2, -d / 2 - 0.1, rgb(165, 115, 70), M.WoodPlanks)
+	k:deur(deurX, { breed = 1.1, hoog = 3, kleur = donker, kozijn = donker })
+	k:etalage(w * 0.2, w * 0.42, 2.2, 1.6, donker)
+	k:raam(0, 2, 2.2, 1.2, { zij = true, kozijn = donker })
+	-- uitkragende bovenbouw
+	local bw, bx = w * 0.82, w * 0.09
+	k:blok("Bovenbouw", bw, h2, d + 0.9, bx, h1 + h2 / 2, -0.45, boven)
+	k:licht(k:detail("Glasgevel", bw * 0.75, h2 * 0.65, 0.3, bx, h1 + h2 * 0.5, -d / 2 - 0.95, KLEUR.glasDonker, M.Glass), true)
+	k:detail("Dakrand", bw + 0.2, 0.3, d + 1.1, bx, h1 + h2 + 0.15, -0.45, donker)
+	k:detail("Dakrand", w + 0.2, 0.25, d + 0.2, 0, h1 + 0.12, 0, donker)
+end
+
+function HUIS.vrolijk(k)
+	local deurX = 0.6
+	k:tuin(deurX, { padLengte = 2.2, hek = kies(k, VROLIJK) })
+	k:krimp(2.1, 0.9, 0.8)
+	local w, d, h = k.w, k.d, k.h
+	local hw = math.max(4.4, h * 0.6)
+	local stijg = math.max(2.8, h - hw + 1.5)
+	local a, b = VROLIJK[k.v % #VROLIJK + 1], VROLIJK[(k.v + 2) % #VROLIJK + 1]
+	k:sokkel(0.5, b)
+	k:muur(hw, k.wall)
+	k:deur(deurX, { breed = 1.3, kleur = a, kozijn = b })
+	k:raam(-w * 0.12, 2.3, 1.3, 1.5, { kruis = true, bank = true, kozijn = b })
+	k:luifel(-w * 0.12, 2, 3.4, a, WHITE, { strepen = 4, diep = 1 })
+	k:zadeldak(hw, stijg, { nokDiep = true, kleur = a })
+	-- rond zolderraam in de puntgevel
+	k:schijf("Rondraam", 0.3, 1.5, 0, hw + stijg * 0.38, -d / 2 - 0.1, b)
+	k:licht(k:schijf("Rondraamglas", 0.35, 1.1, 0, hw + stijg * 0.38, -d / 2 - 0.12, KLEUR.glas, M.Glass), true)
+	-- torentje op de hoek
+	local tx, tz = -w / 2 + 0.7, -d / 2 + 0.7
+	k:cilinder("Torentje", hw + 1.6, 1.9, tx, 0, tz, b)
+	k:licht(k:cilinder("Torenraam", 0.9, 2, tx, hw - 0.5, tz, KLEUR.glas, M.Glass, true))
+	k:spits(tx, hw + 1.6, tz, 2.3, 2.6, a)
+	k:raam(0, 2.3, 1.2, 1.3, { zij = true, kozijn = b })
+end
+
+function HUIS.futur(k)
+	local deurX = 0
+	k:tuin(deurX, { padLengte = 1.8, hek = rgb(90, 200, 230), futur = true })
+	k:krimp(1.6, 0.5, 0.5)
+	local w, d, h = k.w, k.d, k.h
+	local D = math.min(w, d)
+	local hw = math.clamp(h * 0.45, 3.4, 5)
+	local neon = neonKleur(k)
+	-- rond huis met een glazen koepel en een zwevende schijf erboven
+	k:cilinder("Voet", 0.4, D + 0.6, 0, 0, 0, KLEUR.donker)
+	k:cilinder("Neonring", 0.2, D + 0.7, 0, 0.4, 0, neon, M.Neon, true)
+	k:cilinder("Huis", hw, D, 0, 0.4, 0, k.wall:Lerp(WHITE, 0.7))
+	k:licht(k:cilinder("Raamband", 1.3, D + 0.15, 0, hw * 0.45, 0, KLEUR.glasDonker, M.Glass, true), true)
+	k:deur(deurX, { glas = true, breed = 1.4, hoog = 2.8, z = -D / 2 + 0.15, kozijn = neon })
+	local koepel = k:bol("Koepel", D * 0.85, 0, hw + 0.4, 0, rgb(170, 220, 255), M.Glass)
+	koepel.Transparency = 0.3
+	local zy = hw + 0.4 + D * 0.42 + 1.4
+	k:cilinder("Zweefschijf", 0.35, D * 0.6, 0, zy, 0, WHITE, nil, true)
+	k:cilinder("Zweefgloed", 0.12, D * 0.5, 0, zy - 0.12, 0, neon, M.Neon, true)
+	k:cilinder("Groendak", 0.15, D * 0.45, 0, zy + 0.35, 0, KLEUR.groen, M.Grass, true)
+	k.futurKlaar = true
+end
+
+function Types.House(k)
+	HUIS[k.stijl](k)
+end
+
+-- Bungalow ---------------------------------------------------------------------------
+-- Altijd laag en breed met één verdieping, ook bij dure uitvoeringen.
+local BUNGALOW = {}
+
+local function bungalowBasis(k, o)
 	local v = k.v
 	local deurX = -1.9
-	k:tuin(deurX, { padLengte = 1.9, zijHaag = false })
+	k:tuin(deurX, { padLengte = 1.9, zijHaag = false, hek = o.hek })
 	k:krimp(1.9, 0.3, 0.5)
 	local w, d = k.w, k.d
 	local hw = 3.2
-	k:sokkel(0.4)
-	local mat = ({ M.WoodPlanks, M.Brick, M.SmoothPlastic })[v % 3 + 1]
-	k:muur(hw, nil, mat)
-	k:deur(deurX, { breed = 1.3, hoog = 2.6, kleur = kies(k, { KLEUR.deur, rgb(70, 120, 150), rgb(200, 170, 80) }) })
-	-- breed panoramaraam en een lang smal raam aan de zijkant
-	k:raam(1.2, 1.75, 3, 1.4, { kruis = true, bank = true })
-	k:raam(-0.4, 1.9, 2.4, 1.1, { zij = true, kruis = true })
-	if v % 2 == 0 then
-		-- flauw zadeldak met groot overstek
-		k:zadeldak(hw, 1.3, { over = 0.8 })
-	else
-		-- plat dak met brede dakrand (moderne bungalow)
-		k:detail("Daklijst", w + 1.5, 0.25, d + 1.5, 0, hw + 0.12, 0, KLEUR.kozijn)
-		k:blok("Dak", w + 1.3, 0.45, d + 1.3, 0, hw + 0.47, 0, k.roof)
-	end
-	-- overdekt stoepje bij de deur met een paaltje
-	k:detail("Paaltje", 0.25, hw - 0.1, 0.25, deurX - 0.9, (hw - 0.1) / 2, -d / 2 - 1.1, KLEUR.kozijn)
-	k:detail("Afdakje", 2.4, 0.25, 1.4, deurX, hw - 0.05, -d / 2 - 0.65, k.roof)
-	if v % 3 ~= 2 then
-		k:schoorsteen(w * 0.3, d * 0.2, hw, hw + 2.6)
-	end
+	k:sokkel(0.4, o.sokkel)
+	k:muur(hw, o.muur, o.mat)
+	k:deur(deurX, { breed = 1.3, hoog = 2.6, kleur = o.deur or kies(k, { KLEUR.deur, rgb(70, 120, 150), rgb(200, 170, 80) }), kozijn = o.kozijn })
+	k:raam(1.2, 1.75, 3, 1.4, { kruis = o.kruis ~= false, bank = true, kozijn = o.kozijn })
+	k:raam(-0.4, 1.9, 2.4, 1.1, { zij = true, kruis = o.kruis ~= false, kozijn = o.kozijn })
+	return w, d, hw, deurX
 end
 
-function Types.Villa(k)
+function BUNGALOW.klassiek(k)
+	local w, d, hw, deurX = bungalowBasis(k, { mat = M.Brick })
+	k:zadeldak(hw, 1.4, { over = 0.8, mat = M.Slate })
+	k:cilinder("Zuiltje", hw - 0.1, 0.35, deurX - 0.9, 0, -d / 2 - 1.1, KLEUR.kozijn)
+	k:detail("Afdakje", 2.4, 0.25, 1.4, deurX, hw - 0.05, -d / 2 - 0.65, k.roof)
+	k:schoorsteen(w * 0.3, d * 0.2, hw, hw + 2.6)
+end
+
+function BUNGALOW.landelijk(k)
+	local w, d, hw, deurX = bungalowBasis(k, { mat = M.WoodPlanks, muur = k.wall:Lerp(rgb(160, 110, 70), 0.5), hek = rgb(150, 110, 70) })
+	k:zadeldak(hw, 2.2, { over = 1, mat = M.Grass, kleur = RIET, nok = rgb(120, 95, 55) })
+	-- veranda met houten palen
+	k:detail("Veranda", w, 0.25, 1.4, 0, 0.3, -d / 2 - 0.75, rgb(150, 105, 65), M.WoodPlanks)
+	for _, x in { -w / 2 + 0.3, w / 2 - 0.3 } do
+		k:detail("Paal", 0.3, hw - 0.2, 0.3, x, (hw - 0.2) / 2 + 0.3, -d / 2 - 1.3, rgb(120, 80, 50), M.Wood)
+	end
+	k:schoorsteen(-w * 0.25, d * 0.2, hw, hw + 3)
+end
+
+function BUNGALOW.modern(k)
+	local donker = rgb(45, 45, 50)
+	local w, d, hw = bungalowBasis(k, { muur = k.wall:Lerp(WHITE, 0.5), kozijn = donker, deur = donker, kruis = false, hek = donker, sokkel = donker })
+	k:detail("Daklijst", w + 1.5, 0.25, d + 1.5, 0, hw + 0.12, 0, donker)
+	k:blok("Dak", w + 1.3, 0.45, d + 1.3, 0, hw + 0.47, 0, k.wall:Lerp(WHITE, 0.6))
+	k:detail("Houtgevel", 1.4, hw - 0.3, 0.2, w / 2 - 0.8, hw / 2, -d / 2 - 0.1, rgb(165, 115, 70), M.WoodPlanks)
+	k:dakDetails(hw + 0.7)
+end
+
+function BUNGALOW.vrolijk(k)
+	local a, b = VROLIJK[k.v % #VROLIJK + 1], VROLIJK[(k.v + 3) % #VROLIJK + 1]
+	local w, d, hw, deurX = bungalowBasis(k, { deur = a, kozijn = b, hek = b })
+	k:zadeldak(hw, 1.5, { over = 0.8, kleur = a })
+	k:luifel(deurX, 2.6, hw - 0.2, a, WHITE, { strepen = 4, diep = 1.4 })
+	k:schijf("Rondraam", 0.3, 1.2, w / 2 - 0.9, hw - 0.9, -d / 2 - 0.1, b)
+end
+
+function BUNGALOW.futur(k)
+	-- vliegende schotel op pootjes
+	k:tuin(0, { padLengte = 1.9, zijHaag = false, hek = rgb(90, 200, 230), futur = true })
+	k:krimp(1.6, 0.2, 0.3)
+	local w, d = k.w, k.d
+	local D = math.min(w, d) + 1
+	local neon = neonKleur(k)
+	for i = 0, 2 do
+		local a = i * math.pi * 2 / 3 + math.pi / 2
+		k:detail("Poot", 0.3, 1.6, 0.3, math.cos(a) * D * 0.3, 0.8, math.sin(a) * D * 0.3, KLEUR.grijs, M.Metal)
+	end
+	k:cilinder("Schotel", 0.6, D, 0, 1.4, 0, KLEUR.grijs, M.Metal)
+	k:cilinder("Gloed", 0.15, D * 0.8, 0, 1.3, 0, neon, M.Neon, true)
+	k:cilinder("Huis", 2.2, D * 0.82, 0, 2, 0, k.wall:Lerp(WHITE, 0.7))
+	k:licht(k:cilinder("Raamband", 0.9, D * 0.84, 0, 2.6, 0, KLEUR.glasDonker, M.Glass, true), true)
+	k:cilinder("Rand", 0.3, D + 0.4, 0, 4.2, 0, WHITE, nil, true)
+	local koepel = k:bol("Koepel", D * 0.55, 0, 4.4, 0, rgb(170, 220, 255), M.Glass)
+	koepel.Transparency = 0.3
+	k:add("Part", "Trap", Vector3.new(1.4, 0.2, 2.2), CFrame.new(0, 1, -D / 2 - 0.4) * CFrame.Angles(math.rad(-25), 0, 0), KLEUR.grijs, M.DiamondPlate, true)
+	k.futurKlaar = true
+end
+
+function Types.Bungalow(k)
+	BUNGALOW[k.stijl](k)
+end
+
+-- Villa -------------------------------------------------------------------------------
+local VILLA = {}
+
+local function villaKlassiek(k, o)
+	o = o or {}
 	k:tuin(k.w * 0.12, { padLengte = 2.6 })
 	k:boom(-k.w / 2 + 1.6, k.d / 2 - 1.6, 0.7)
 	k:krimp(2.4, 0.9, 1.4)
-	local w, d, h, v = k.w, k.d, k.h, k.v
+	local w, d, h = k.w, k.d, k.h
 	local hw = math.max(7.5, h * 0.7)
 	local stijg = math.max(3, h - hw + 2)
 	k:sokkel(0.7, KLEUR.steen:Lerp(BLACK, 0.2))
-	k:muur(hw, nil, v % 3 == 1 and M.Brick or nil)
-	-- risaliet: uitspringend middendeel met eigen puntgevel
+	k:muur(hw, o.muur, o.mat)
 	local rb = w * 0.36
-	k:blok("Erker", rb, hw, 1.2, w * 0.12, hw / 2, -d / 2 - 0.3, k.wall:Lerp(WHITE, 0.15))
-	k:zadeldak(hw, stijg * 0.85, { nokDiep = true, breed = rb, diep = 2.4, x = w * 0.12, z = -d / 2 + 0.3, over = 0.4 })
-	k:deur(w * 0.12, { z = -d / 2 - 0.9, hoog = 3.6, breed = 2.2, afdak = k.roof })
-	k:raam(w * 0.12, hw * 0.72, 2.4, 2, { kruis = true, diepte = 1.2, mid = -d / 2 - 0.3 })
-	-- garagedeur links
-	k:poort(-w * 0.28, 4.4, 3.6, KLEUR.kozijn)
-	-- ramen
-	local luiken = v % 2 == 0 and k.roof or nil
-	k:ramenRij(2, w * 0.5, 2.4, 1.6, 1.8, { kruis = true, bank = true, x = w * 0.2, mid = 0 })
-	k:ramenRij(3, w * 0.8, hw * 0.72, 1.5, 1.7, { kruis = true, luiken = luiken })
-	k:ramenRij(2, d * 0.6, 2.4, 1.8, 1.8, { zij = true, kruis = true, bank = true })
-	k:ramenRij(2, d * 0.6, hw * 0.72, 1.6, 1.6, { zij = true, kruis = true })
-	k:zadeldak(hw, stijg)
-	k:schoorsteen(-w * 0.3, d * 0.15, hw, hw + stijg + 1.2)
+	k:blok("Erker", rb, hw, 1.2, w * 0.12, hw / 2, -d / 2 - 0.3, (o.muur or k.wall):Lerp(WHITE, 0.15))
+	k:zadeldak(hw, stijg * 0.85, { nokDiep = true, breed = rb, diep = 2.4, x = w * 0.12, z = -d / 2 + 0.3, over = 0.4, kleur = o.dak })
+	k:deur(w * 0.12, { z = -d / 2 - 0.9, hoog = 3.6, breed = 2.2, afdak = o.dak or k.roof, kleur = o.deur })
+	k:raam(w * 0.12, hw * 0.72, 2.4, 2, { kruis = true, diepte = 1.2, mid = -d / 2 - 0.3, kozijn = o.kozijn })
+	k:poort(-w * 0.28, 4.4, 3.6, o.poort or KLEUR.kozijn)
+	k:ramenRij(2, w * 0.5, 2.4, 1.6, 1.8, { kruis = true, bank = true, x = w * 0.2, mid = 0, kozijn = o.kozijn })
+	k:ramenRij(3, w * 0.8, hw * 0.72, 1.5, 1.7, { kruis = true, luiken = o.luiken, kozijn = o.kozijn })
+	k:ramenRij(2, d * 0.6, 2.4, 1.8, 1.8, { zij = true, kruis = true, bank = true, kozijn = o.kozijn })
+	k:ramenRij(2, d * 0.6, hw * 0.72, 1.6, 1.6, { zij = true, kruis = true, kozijn = o.kozijn })
+	k:zadeldak(hw, stijg, { kleur = o.dak, mat = o.dakMat })
+	return w, d, hw, stijg
 end
 
+function VILLA.klassiek(k)
+	local w, d, hw, stijg = villaKlassiek(k, { mat = M.Brick, dakMat = M.Slate, luiken = k.roof })
+	for _, s in { -1, 1 } do
+		k:cilinder("Zuil", 3.6, 0.5, w * 0.12 + s * 1.5, 0, -d / 2 - 1.5, KLEUR.steen)
+	end
+	k:dakkapel(-w * 0.3, hw, stijg, d / 2)
+	k:dakkapel(w * 0.35, hw, stijg, d / 2)
+	k:schoorsteen(-w * 0.1, d * 0.15, hw, hw + stijg + 1.2)
+end
+
+function VILLA.vrolijk(k)
+	local a, b = VROLIJK[k.v % #VROLIJK + 1], VROLIJK[(k.v + 2) % #VROLIJK + 1]
+	local w, d, hw, stijg = villaKlassiek(k, { dak = a, kozijn = b, deur = b, poort = b, luiken = a })
+	local tx, tz = w / 2 - 1.4, -d / 2 + 1.4
+	k:cilinder("Toren", hw + 3, 3, tx, 0, tz, k.wall:Lerp(WHITE, 0.3))
+	k:licht(k:cilinder("Torenramen", 1.2, 3.1, tx, hw + 0.8, tz, KLEUR.glas, M.Glass, true))
+	k:spits(tx, hw + 3, tz, 3.6, 4, a)
+	k:bol("Vlagbal", 0.6, tx, hw + 7.3, tz, b)
+end
+
+function VILLA.landelijk(k)
+	-- boerderijvilla: lage muren, enorm rieten dak, staldeuren
+	k:tuin(-k.w * 0.15, { padLengte = 2.6, hek = rgb(150, 110, 70) })
+	k:boom(k.w / 2 - 1.6, k.d / 2 - 1.6, 0.8)
+	k:krimp(2.4, 0.9, 1.4)
+	local w, d, h = k.w, k.d, k.h
+	local hw = 4.6
+	local stijg = math.max(6, h - hw + 3)
+	local groen = rgb(40, 95, 60)
+	k:sokkel(0.6, rgb(120, 110, 100))
+	k:muur(hw, k.wall:Lerp(WHITE, 0.5), M.Plaster)
+	k:deur(-w * 0.15, { breed = 1.6, hoog = 3.4, kleur = groen })
+	k:poort(w * 0.25, 4, 3.8, groen)
+	k:detail("Kruislat", 3.6, 0.3, 0.1, w * 0.25, 1.9, -d / 2 - 0.45, WHITE)
+	k:ramenRij(2, w * 0.4, 2.3, 1.4, 1.4, { kruis = true, luiken = groen, x = -w * 0.32, kozijn = WHITE })
+	k:ramenRij(2, d * 0.6, 2.3, 1.4, 1.4, { zij = true, kruis = true, luiken = groen, kozijn = WHITE })
+	k:zadeldak(hw, stijg, { over = 1, mat = M.Grass, kleur = RIET, nok = rgb(120, 95, 55), nokDiep = true })
+	k:raam(0, hw + stijg * 0.35, 1.8, 1.6, { kruis = true, kozijn = WHITE })
+	k:schoorsteen(w * 0.2, d * 0.25, hw, hw + stijg + 0.6)
+end
+
+function VILLA.modern(k)
+	-- twee witte dozen kruislings op elkaar, veel glas, dakterras en een zwembadje
+	k:tuin(-k.w * 0.25, { padLengte = 2.6, hek = KLEUR.donker })
+	k:krimp(2.4, 0.9, 1.4)
+	local w, d, h = k.w, k.d, k.h
+	local donker = rgb(45, 45, 50)
+	local wit = k.wall:Lerp(WHITE, 0.75)
+	local h1, h2 = 3.6, math.clamp(h - 3.6, 3.2, 4.4)
+	k:sokkel(0.3, donker)
+	k:blok("Benedenbouw", w * 0.9, h1, d, -w * 0.05, h1 / 2, 0, wit)
+	k:licht(k:detail("Glaspui", w * 0.45, h1 - 0.8, 0.3, w * 0.15, h1 / 2 + 0.1, -d / 2 - 0.1, KLEUR.glasDonker, M.Glass), true)
+	k:deur(-w * 0.25, { breed = 1.2, hoog = 3, kleur = donker, kozijn = donker })
+	k:detail("Houtgevel", w * 0.18, h1 - 0.4, 0.2, -w * 0.4, h1 / 2, -d / 2 - 0.1, rgb(165, 115, 70), M.WoodPlanks)
+	-- bovenbouw steekt naar voren uit
+	local bw = w * 0.55
+	k:blok("Bovenbouw", bw, h2, d * 0.8, w * 0.2, h1 + h2 / 2, -d * 0.1 - 0.8, k.v % 2 == 0 and wit or rgb(60, 62, 70))
+	k:licht(k:detail("Glasgevel", bw * 0.85, h2 * 0.6, 0.3, w * 0.2, h1 + h2 * 0.5, -d * 0.5 - 0.95, KLEUR.glasDonker, M.Glass), true)
+	k:detail("Dakrand", bw + 0.2, 0.3, d * 0.8 + 0.2, w * 0.2, h1 + h2 + 0.15, -d * 0.1 - 0.8, donker)
+	-- dakterras op de benedenbouw met glazen hekje
+	k:detail("Terras", w * 0.33, 0.2, d * 0.9, -w * 0.3, h1 + 0.1, 0, rgb(165, 115, 70), M.WoodPlanks)
+	k:detail("Glashek", w * 0.33, 1, 0.15, -w * 0.3, h1 + 0.7, -d / 2 + 0.1, KLEUR.glas, M.Glass)
+	k:raam(0, 2, 3, 1.4, { zij = true, kozijn = donker })
+	-- zwembadje in de voortuin
+	k:detail("Zwembadrand", 4.6, 0.35, 1.9, w * 0.25, 0.3, -d / 2 - 1.25, WHITE)
+	k:detail("Zwembad", 4.2, 0.4, 1.5, w * 0.25, 0.32, -d / 2 - 1.25, KLEUR.water, M.Glass)
+end
+
+function VILLA.futur(k)
+	k:tuin(0, { padLengte = 2.6, hek = rgb(90, 200, 230), futur = true })
+	k:krimp(2.4, 0.9, 1.4)
+	local w, d, h = k.w, k.d, k.h
+	local neon = neonKleur(k)
+	local wit = k.wall:Lerp(WHITE, 0.8)
+	local h1 = 3.6
+	-- afgeronde benedenbouw
+	k:rondBlok("Benedenbouw", w * 0.85, h1, d * 0.85, 2, 0, wit)
+	k:licht(k:detail("Raamband", w * 0.85 - 4, 1.4, d * 0.85 + 0.2, 0, h1 * 0.55, 0, KLEUR.glasDonker, M.Glass), true)
+	k:licht(k:detail("Raamband", w * 0.85 + 0.2, 1.4, d * 0.85 - 4, 0, h1 * 0.55, 0, KLEUR.glasDonker, M.Glass), true)
+	k:deur(0, { glas = true, breed = 1.8, hoog = 3, z = -d * 0.425, kozijn = neon })
+	k:detail("Neon", w * 0.85 + 0.3, 0.2, d * 0.85 + 0.3, 0, 0.5, 0, neon, M.Neon)
+	-- zwevende bovenbouw op glazen buizen, met groen dak
+	local zy = h1 + 1.2
+	for _, s in { -1, 1 } do
+		k:cilinder("Buis", 1.2, 0.8, s * w * 0.15, h1, 0, KLEUR.glas, M.Glass, true)
+	end
+	k:rondBlok("Zweefdeel", w * 0.6, 2.8, d * 0.55, 1.4, zy, wit)
+	k:detail("Gloed", w * 0.55, 0.15, d * 0.5, 0, zy - 0.08, 0, neon, M.Neon)
+	k:licht(k:detail("Panorama", w * 0.6 - 2.8, 1.5, d * 0.55 + 0.2, 0, zy + 1.4, 0, KLEUR.glasDonker, M.Glass), true)
+	k:detail("Groendak", w * 0.55, 0.3, d * 0.5, 0, zy + 2.95, 0, KLEUR.groen, M.Grass)
+	local koepel = k:bol("Koepel", 3, w * 0.12, zy + 3, 0, rgb(170, 220, 255), M.Glass)
+	koepel.Transparency = 0.3
+	k:detail("Zwembad", 4.2, 0.4, 1.5, -w * 0.25, 0.32, -d / 2 - 1.25, neon:Lerp(KLEUR.water, 0.6), M.Glass)
+	k.futurKlaar = true
+end
+
+function Types.Villa(k)
+	VILLA[k.stijl](k)
+end
+
+-- Rijtjeshuis --------------------------------------------------------------------------
 function Types.Townhouse(k)
 	k:krimp(1.2)
-	local w, d, h, v = k.w, k.d, k.h, k.v
+	local w, d, h, v, stijl = k.w, k.d, k.h, k.v, k.stijl
 	local cols = { rgb(240, 160, 140), rgb(170, 205, 235), rgb(245, 225, 140), rgb(200, 230, 190), rgb(230, 190, 230) }
+	if stijl == "vrolijk" or stijl == "futur" then
+		cols = VROLIJK
+	elseif stijl == "modern" then
+		cols = { rgb(240, 240, 240), rgb(70, 72, 80), rgb(190, 140, 100) }
+	elseif stijl == "klassiek" then
+		cols = { rgb(170, 80, 60), rgb(130, 60, 45), rgb(150, 100, 70), rgb(110, 70, 55) }
+	end
 	local hw = math.max(6.5, h * 0.68)
 	local stijg = math.max(3, h - hw + 2)
-	-- Normaal drie huizen naast elkaar. Staat de weg aan de smalle kant, dan past er maar één.
 	local n = math.max(1, math.floor(w / 7 + 0.5))
 	local ub = w / n
+	local neon = neonKleur(k)
 	k:sokkel(0.5)
 	for j = 1, n do
 		local i = j - (n + 1) / 2
 		local x = i * ub
 		local kleur = cols[(v + j) % #cols + 1]
-		k:blok("Huis", ub - 0.1, hw, d, x, hw / 2, 0, kleur, (v + j) % 3 == 0 and M.Brick or nil)
-		k:deur(x - ub * 0.22, { kleur = kleur:Lerp(BLACK, 0.45), hoog = 3.3 })
-		k:raam(x + ub * 0.17, 2.3, 2.2, 1.6, { bank = true })
-		k:ramenRij(2, ub * 0.6, hw * 0.5 + 2.4, 1.3, 1.6, { x = x })
-		local hs = stijg + ((n == 3 and i == 0) and 0.8 or 0)
-		k:zadeldak(hw, hs, { nokDiep = true, breed = ub - 0.1, x = x, over = 0.3, gevel = kleur, kleur = k.roof })
-		k:raam(x, hw + hs * 0.35, 0.9, 1, {})
+		local uh = hw
+		if stijl == "modern" then
+			uh = hw + ((j % 2 == 0) and 1.4 or 0) -- verspringende hoogtes
+		end
+		local mat = stijl == "klassiek" and M.Brick or (stijl == "landelijk" and (v + j) % 2 == 0 and M.WoodPlanks or nil)
+		k:blok("Huis", ub - 0.1, uh, d, x, uh / 2, 0, kleur, mat)
+		if stijl == "modern" then
+			local donker = rgb(45, 45, 50)
+			k:deur(x - ub * 0.3, { kleur = donker, kozijn = donker, breed = 1.1, hoog = 3 })
+			k:licht(k:detail("Glasgevel", ub * 0.5, uh - 4, 0.3, x + ub * 0.1, 3.8 + (uh - 4) / 2, -d / 2 - 0.1, KLEUR.glasDonker, M.Glass), true)
+			k:etalage(x + ub * 0.15, ub * 0.4, 2.2, 1.5, donker)
+			k:detail("Dakrand", ub, 0.3, d + 0.2, x, uh + 0.15, 0, donker)
+		elseif stijl == "futur" then
+			k:deur(x - ub * 0.2, { glas = true, kozijn = neon, breed = 1.4 })
+			k:licht(k:detail("Glasgevel", ub * 0.7, uh - 4.4, 0.3, x, 4 + (uh - 4.4) / 2, -d / 2 - 0.1, KLEUR.glasDonker, M.Glass), true)
+			-- boogdak: liggende halve cilinder
+			local p = k:add("Part", "Boogdak", Vector3.new(d + 0.4, ub - 0.2, ub - 0.2), CFrame.new(x, uh, 0) * CFrame.Angles(0, math.pi / 2, 0), kleur:Lerp(WHITE, 0.5))
+			p.Shape = Enum.PartType.Cylinder
+			k:detail("Neon", ub - 0.2, 0.2, 0.2, x, uh, -d / 2 - 0.2, neon, M.Neon)
+		else
+			local luiken = stijl == "landelijk" and kleur:Lerp(BLACK, 0.4) or nil
+			k:deur(x - ub * 0.22, { kleur = kleur:Lerp(BLACK, 0.45), hoog = 3.3 })
+			k:raam(x + ub * 0.17, 2.3, 2.2, 1.6, { bank = true, kruis = stijl ~= "vrolijk" })
+			k:ramenRij(2, ub * 0.6, hw * 0.5 + 2.4, 1.3, 1.6, { x = x, luiken = luiken, kruis = stijl == "klassiek" })
+			local hs = stijg + ((n == 3 and i == 0) and 0.8 or 0)
+			k:zadeldak(hw, hs, { nokDiep = true, breed = ub - 0.1, x = x, over = 0.3, gevel = kleur, kleur = stijl == "vrolijk" and kleur:Lerp(BLACK, 0.3) or k.roof })
+			if stijl == "klassiek" then
+				-- trapgevel: treden over de puntgevel heen
+				for t = 0, 2 do
+					k:detail("Trapgevel", (ub - 0.1) * (0.92 - 0.3 * t), hs / 3, 0.6, x, hw + hs / 3 * (t + 0.5), -d / 2 + 0.3, kleur)
+					k:detail("Dekplaat", (ub - 0.1) * (0.92 - 0.3 * t) + 0.2, 0.2, 0.7, x, hw + hs / 3 * (t + 1), -d / 2 + 0.3, KLEUR.steen)
+				end
+			elseif stijl == "vrolijk" then
+				k:schijf("Rondraam", 0.4, 1.2, x, hw + hs * 0.35, -d / 2 - 0.05, WHITE)
+			else
+				k:raam(x, hw + hs * 0.35, 0.9, 1, {})
+			end
+		end
 	end
 	if n == 1 then
 		k:ramenRij(math.floor(d / 6), d * 0.7, 2.4, 1.4, 1.6, { zij = true, bank = true })
 		k:ramenRij(math.floor(d / 6), d * 0.7, hw * 0.5 + 2.4, 1.3, 1.6, { zij = true })
+	end
+	if stijl == "futur" then
+		k.futurKlaar = true
 	end
 end
 
@@ -1056,25 +1420,70 @@ local function flatgebouw(k, o)
 		local stap = n > 8 and 2 or 1
 		for i = 1, n - 1, stap do
 			local y = 3.2 + i * verdH
-			k:detail("Balkon", w * 0.7, 0.4, 1.6, 0, y, -d / 2 - 0.8, k.trim)
-			k:detail("Balustrade", w * 0.7, 1.1, 0.2, 0, y + 0.75, -d / 2 - 1.5, KLEUR.glas, M.Glass)
+			local bk = o.balkonKleuren and o.balkonKleuren[i % #o.balkonKleuren + 1] or k.trim
+			k:detail("Balkon", w * 0.7, 0.4, 1.6, 0, y, -d / 2 - 0.8, bk)
+			if o.planten then
+				k:detail("Planten", w * 0.66, 0.6, 0.5, 0, y + 0.5, -d / 2 - 1.3, KLEUR.groen, M.Grass)
+			else
+				k:detail("Balustrade", w * 0.7, 1.1, 0.2, 0, y + 0.75, -d / 2 - 1.5, KLEUR.glas, M.Glass)
+			end
 		end
 	end
 	k:etalage(0, w * 0.4, 2.6, 1.6, k.trim)
 	k:deur(0, { glas = true, breed = 2.4, afdak = o.afdak or k.trim })
-	k:platDak(h, { rand = k.trim })
+	k:platDak(h, { rand = o.rand or k.trim })
 	k:detail("Liftopbouw", w * 0.25, 2.4, d * 0.25, w * 0.2, h + 1.2, d * 0.15, k.wall:Lerp(BLACK, 0.1))
 	k:dakDetails(h + 0.3)
 end
 
+-- Ronde glazen toren met groene ringen en een zwevende ring erboven
+local function futurToren(k)
+	local w, d, h = k.w, k.d, k.h
+	local D = math.min(w, d)
+	local neon = neonKleur(k)
+	k:cilinder("Voet", 0.8, D + 0.4, 0, 0, 0, KLEUR.donker)
+	local kern = k:cilinder("Toren", h, D * 0.78, 0, 0.8, 0, KLEUR.glasDonker, M.Glass)
+	kern:SetAttribute("NachtKleur", rgb(150, 125, 85))
+	k:licht(kern, true)
+	local n = math.clamp(math.floor(h / 5), 2, 12)
+	for i = 1, n do
+		local y = 0.8 + i * h / n - 0.3
+		k:cilinder("Verdieping", 0.45, D * (i % 2 == 0 and 0.95 or 0.88), 0, y, 0, i % 3 == 0 and KLEUR.groen or WHITE, i % 3 == 0 and M.Grass or nil, true)
+	end
+	k:cilinder("Neonring", 0.25, D * 0.8, 0, h * 0.5, 0, neon, M.Neon, true)
+	k:deur(0, { glas = true, breed = 2.4, z = -D * 0.39, kozijn = neon })
+	local halo = k:cilinder("Zweefring", 0.3, D * 1.1, 0, h + 4, 0, neon, M.Neon, true)
+	halo.Transparency = 0.35
+	k:detail("Spits", 0.5, 10, 0.5, 0, h + 5.8, 0, WHITE, M.Metal)
+	k.futurKlaar = true
+end
+
+local FLAT = {
+	klassiek = { balkons = true, mat = M.Brick },
+	landelijk = { balkons = true, mat = M.Brick, planten = true },
+	modern = { balkons = false, glas = KLEUR.glasDonker, stijl = rgb(240, 240, 240), rand = rgb(45, 45, 50) },
+	vrolijk = { balkons = true, balkonKleuren = VROLIJK },
+}
+
 function Types.Apartment(k)
 	k:krimp(1.6)
-	flatgebouw(k, { balkons = true, mat = k.v % 2 == 0 and M.Brick or nil })
+	if k.stijl == "futur" then
+		futurToren(k)
+	else
+		flatgebouw(k, FLAT[k.stijl])
+	end
 end
 
 function Types.Tower(k)
 	k:krimp(1.6)
-	flatgebouw(k, { balkons = true, glas = KLEUR.glasDonker, stijl = k.trim })
+	if k.stijl == "futur" then
+		futurToren(k)
+		return
+	end
+	local o = table.clone(FLAT[k.stijl])
+	o.glas = o.glas or KLEUR.glasDonker
+	o.stijl = o.stijl or k.trim
+	flatgebouw(k, o)
 	k:detail("Antenne", 0.5, 12, 0.5, -k.w * 0.25, k.h + 6, -k.d * 0.2, KLEUR.grijs)
 	k:bol("Lampje", 0.8, -k.w * 0.25, k.h + 12.2, -k.d * 0.2, KLEUR.rood, M.Neon)
 end
@@ -1084,6 +1493,19 @@ end
 -- Winkelpand: etalage, deur, luifel, bord. Erboven ramen als het hoog genoeg is.
 local function winkelpand(k, o)
 	local w, d, h = k.w, k.d, k.h
+	-- de bouwstijl van de uitvoering verandert dak, luifel en deur
+	o = table.clone(o)
+	if k.stijl == "landelijk" and o.dak == nil then
+		o.dak, o.nokDiep, o.stijg = "zadel", true, 3
+	elseif k.stijl == "modern" then
+		o.luifel, o.glasDeur, o.dak = false, true, nil
+		o.kozijn = rgb(45, 45, 50)
+	elseif k.stijl == "vrolijk" then
+		o.luifelA = VROLIJKE_KOZIJNEN[k.v % #VROLIJKE_KOZIJNEN + 1]
+		o.luifelB = WHITE
+	elseif k.stijl == "klassiek" and o.dak == nil then
+		o.kruis, o.luiken = true, o.luiken or k.roof
+	end
 	k:sokkel(0.5)
 	k:muur(h, nil, o.mat)
 	local onder = math.min(h - 1.5, 4.6) -- hoogte van de winkelverdieping
@@ -1422,22 +1844,120 @@ end
 
 -- Vrije tijd -------------------------------------------------------------------------
 
+-- Parkje: zes soorten (vijver, speeltuin, fontein, bloemperken, muziektent, bos)
+local PARK = {}
+
+function PARK.vijver(k, w, d)
+	k:cilinder("Vijverrand", 0.3, 8.4, -w * 0.12, 0.3, d * 0.1, rgb(190, 180, 160), M.Cobblestone, true)
+	k:cilinder("Vijver", 0.35, 7.6, -w * 0.12, 0.32, d * 0.1, KLEUR.water, M.Glass, true)
+	k:detail("Bruggetje", 1.6, 0.3, 8.8, -w * 0.12, 0.8, d * 0.1, rgb(150, 100, 60), M.WoodPlanks)
+	for i = 0, 2 do
+		k:bol("Eendje", 0.6, -w * 0.12 + 1.6 + i * 0.7, 0.8, d * 0.1 - 1.6 + i * 0.9, rgb(255, 220, 60))
+	end
+	for i = 0, 3 do
+		k:detail("Riet", 0.2, 1.6, 0.2, -w * 0.12 - 3.4 + i * 0.4, 1, d * 0.1 + 2.2 - i * 0.3, rgb(110, 150, 70))
+	end
+	k:boom(w * 0.3, -d * 0.3, 1.1)
+	k:boom(w * 0.32, d * 0.3, 0.8)
+end
+
+function PARK.speeltuin(k, w, d)
+	k:detail("Zand", w * 0.55, 0.4, d * 0.55, -w * 0.15, 0.22, d * 0.1, rgb(235, 215, 160), M.Sand)
+	-- schommel
+	local sx, sz = -w * 0.25, d * 0.2
+	for _, s in { -1, 1 } do
+		k:detail("Schommelpaal", 0.3, 3.6, 0.3, sx + s * 1.8, 2.2, sz, rgb(220, 70, 60))
+	end
+	k:detail("Schommelbalk", 3.9, 0.3, 0.3, sx, 4, sz, rgb(220, 70, 60))
+	for _, s in { -1, 1 } do
+		k:detail("Ketting", 0.08, 2.6, 0.08, sx + s * 0.8, 2.7, sz, KLEUR.grijs)
+		k:detail("Zitje", 0.8, 0.15, 0.5, sx + s * 0.8, 1.35, sz, rgb(60, 120, 220))
+	end
+	-- glijbaan
+	local gx, gz = w * 0.05, -d * 0.05
+	k:detail("Trapje", 1, 3, 0.3, gx, 1.9, gz + 1.6, rgb(250, 200, 50))
+	k:detail("Platform", 1.2, 0.3, 1.2, gx, 3.3, gz + 1, rgb(250, 200, 50))
+	k:add("WedgePart", "Glijbaan", Vector3.new(1, 3, 3.2), CFrame.new(gx, 1.85, gz - 1.1), rgb(60, 190, 110), nil, true)
+	-- wip
+	k:detail("Wipvoet", 0.4, 0.6, 0.4, -w * 0.1, 0.7, -d * 0.25, KLEUR.grijs)
+	k:add("Part", "Wip", Vector3.new(4, 0.25, 0.5), CFrame.new(-w * 0.1, 1, -d * 0.25) * CFrame.Angles(0, 0, math.rad(12)), rgb(250, 140, 50), nil, true)
+	k:boom(w * 0.32, d * 0.3, 1)
+	k:boom(w * 0.3, -d * 0.32, 0.8)
+end
+
+function PARK.fontein(k, w, d)
+	k:detail("Plein", w * 0.5, 0.42, d * 0.5, 0, 0.22, 0, rgb(210, 200, 185), M.Cobblestone)
+	k:cilinder("Bassin", 0.9, 6, 0, 0.2, 0, rgb(225, 220, 210), M.Marble)
+	k:cilinder("Water", 0.2, 5.2, 0, 0.95, 0, KLEUR.water, M.Glass, true)
+	k:cilinder("Zuil", 2, 0.9, 0, 1, 0, rgb(225, 220, 210), M.Marble)
+	k:cilinder("Schaal", 0.4, 2.6, 0, 3, 0, rgb(225, 220, 210), M.Marble, true)
+	local straal = k:cilinder("Straal", 2.2, 0.5, 0, 3.4, 0, rgb(170, 220, 255), M.Glass, true)
+	straal.Transparency = 0.3
+	for _, q in { { 1, 1 }, { 1, -1 }, { -1, 1 }, { -1, -1 } } do
+		k:boom(q[1] * w * 0.33, q[2] * d * 0.33, 0.8)
+	end
+end
+
+function PARK.bloemen(k, w, d)
+	local kleuren = { rgb(255, 90, 120), rgb(255, 210, 60), rgb(170, 110, 255), rgb(255, 150, 60), rgb(255, 255, 255) }
+	for i = 0, 4 do
+		k:detail("Bloemperk", w * 0.7, 0.5, 1.4, 0, 0.3, -d * 0.35 + i * d * 0.175, kleuren[(k.v + i) % #kleuren + 1], M.Grass)
+	end
+	k:detail("Haag", w * 0.9, 1, 0.6, 0, 0.5, d / 2 - 0.6, KLEUR.groen:Lerp(BLACK, 0.2), M.Grass)
+	k:detail("Haag", w * 0.9, 1, 0.6, 0, 0.5, -d / 2 + 0.6, KLEUR.groen:Lerp(BLACK, 0.2), M.Grass)
+	k:detail("Sokkel", 1.4, 1.2, 1.4, w * 0.4, 0.6, 0, KLEUR.steen, M.Marble)
+	k:bol("Beeld", 1.2, w * 0.4, 1.9, 0, rgb(120, 170, 150), M.Metal)
+end
+
+function PARK.muziektent(k, w, d)
+	k:cilinder("Tentvloer", 0.8, 7, 0, 0.2, 0, WHITE)
+	for i = 0, 5 do
+		local a = i * math.pi / 3
+		k:detail("Paal", 0.3, 3.4, 0.3, math.cos(a) * 3, 2.7, math.sin(a) * 3, WHITE)
+	end
+	k:cilinder("Tentdak", 0.4, 7.6, 0, 4.4, 0, kies(k, { rgb(60, 130, 90), rgb(200, 60, 60), rgb(60, 90, 160) }))
+	k:spits(0, 4.8, 0, 5, 2.6, kies(k, { rgb(60, 130, 90), rgb(200, 60, 60), rgb(60, 90, 160) }))
+	for _, x in { -w * 0.35, w * 0.35 } do
+		k:detail("Bankje", 2.4, 0.3, 0.8, x, 0.9, -d * 0.3, rgb(150, 100, 60), M.Wood)
+	end
+	k:boom(-w * 0.32, d * 0.32, 1)
+	k:boom(w * 0.32, d * 0.32, 0.9)
+end
+
+function PARK.bos(k, w, d)
+	local plekken = { { -0.3, -0.3, 1.1 }, { 0.25, -0.32, 0.8 }, { -0.05, -0.05, 1.3 }, { 0.32, 0.15, 1 }, { -0.32, 0.25, 0.9 }, { 0.05, 0.33, 0.7 } }
+	for _, p in plekken do
+		k:boom(p[1] * w, p[2] * d, p[3])
+	end
+	k:detail("Picknicktafel", 2.6, 0.25, 1.3, w * 0.2, 1.3, -d * 0.05, rgb(150, 100, 60), M.WoodPlanks)
+	for _, s in { -1, 1 } do
+		k:detail("Picknickbank", 2.6, 0.2, 0.5, w * 0.2, 0.8, -d * 0.05 + s * 1.1, rgb(150, 100, 60), M.WoodPlanks)
+	end
+	k:bol("Paddenstoel", 0.8, -w * 0.15, 0.6, d * 0.15, KLEUR.rood)
+end
+
+local PARK_SOORTEN = { "vijver", "speeltuin", "fontein", "bloemen", "muziektent", "bos" }
+
 function Types.Park(k)
 	local w, d = k.w, k.d
+	local soort = PARK_SOORTEN[k.v % #PARK_SOORTEN + 1]
 	k:detail("Gras", w, 0.4, d, 0, 0.2, 0, rgb(110, 200, 90), M.Grass)
-	k:detail("Pad", w, 0.45, 1.6, 0, 0.22, 0, rgb(225, 205, 160), M.Sand)
-	k:detail("Pad", 1.6, 0.45, d, 0, 0.22, 0, rgb(225, 205, 160), M.Sand)
-	k:cilinder("Vijver", 0.2, 4.6, -w * 0.25, 0.3, d * 0.25, KLEUR.water, M.Glass, true)
-	k:boom(w * 0.27, -d * 0.27, 1)
-	k:boom(-w * 0.3, -d * 0.3, 0.8)
-	k:boom(w * 0.3, d * 0.3, 1.15)
-	k:detail("Bankje", 2.4, 0.3, 0.8, w * 0.25, 0.9, -1.4, rgb(150, 100, 60), M.Wood)
-	k:detail("Rugleuning", 2.4, 0.8, 0.2, w * 0.25, 1.4, -1.8, rgb(150, 100, 60), M.Wood)
-	for i, c in { rgb(255, 120, 160), rgb(255, 220, 80), rgb(180, 120, 255) } do
-		k:bol("Bloem", 0.7, -w * 0.1 - i * 0.8, 0.6, -d * 0.2, c)
+	if soort ~= "bloemen" then
+		k:detail("Pad", w, 0.45, 1.4, 0, 0.22, -d * 0.4, rgb(225, 205, 160), M.Sand)
 	end
-	k:detail("Lantaarn", 0.25, 3.4, 0.25, 1.4, 1.9, 1.4, KLEUR.donker)
-	k:bol("Lamp", 0.7, 1.4, 3.7, 1.4, rgb(255, 240, 190), M.Neon)
+	PARK[soort](k, w, d)
+	-- lantaarn; in futuristische parken gloeien de bomen
+	k:detail("Lantaarn", 0.25, 3.4, 0.25, w * 0.42, 1.9, -d * 0.42, KLEUR.donker)
+	k:bol("Lamp", 0.7, w * 0.42, 3.7, -d * 0.42, rgb(255, 240, 190), M.Neon)
+	if k.stijl == "futur" then
+		for _, p in k.parent:GetChildren() do
+			if p.Name == "Kruin" then
+				p.Material = M.Neon
+				p.Color = neonKleur(k)
+			end
+		end
+		k.futurKlaar = true
+	end
 end
 
 function Types.Gym(k)
@@ -1766,6 +2286,9 @@ function Gebouwen.Bouw(def, gx: number, gz: number, parent: Instance, richting: 
 		parent:ClearAllChildren()
 		k = Kit.new(def, gx, gz, parent, richting)
 		k:muur(math.max(1, def.height))
+	end
+	if ok and k.stijl == "futur" and not k.futurKlaar then
+		k:futurLaag()
 	end
 	-- Prestige: dure uitvoeringen krijgen een gouden ster bovenop
 	if (def.variant or 0) >= 20 then
