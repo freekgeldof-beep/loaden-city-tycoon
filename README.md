@@ -24,6 +24,9 @@ Begin met een klein perceel en bouw het uit tot een metropool.
   - De regels staan in `Config.NeighborRules` in `src/shared/Config.luau`.
 - Met "Land kopen" koop je een stuk land naast je eigen stad, in elke richting. Hoe meer land je hebt, hoe duurder het volgende stuk.
 - Met "Slopen" breek je een gebouw af en krijg je de helft van de prijs terug.
+- **Landschap**: elke stad ligt in een eigen dal met heuvels eromheen, een rivier en een meertje met strand. Op land en strand kun je bouwen. Land met heuvels kun je niet kopen.
+- **Bruggen**: een weg over water wordt vanzelf een brug (50 munten per stuk in plaats van 10). Tijdens het slepen is een brugstuk blauw.
+- **Verkeer**: af en toe rijden er auto's en busjes over je wegen. Hoe meer weg, hoe meer verkeer (maximaal 12).
 - Je loopt vrij rond in de wereld en ziet de steden van andere spelers.
 - Voortgang wordt automatisch opgeslagen (DataStore).
 
@@ -48,6 +51,8 @@ Voer in deze map `rojo serve` uit en klik in Studio op Connect in de Rojo-plugin
 
 - `src/shared/Config.luau`: gebouwen, niveaus, prijzen (hier balanceer je).
 - `src/shared/Gebouwen.luau`: hoe elk gebouw eruitziet, met per gebouwtype een eigen functie (ramen, deuren, daken, borden). Ook de dag/nacht-cyclus met verlichte ramen.
+- `src/shared/Landschap.luau`: heuvels, rivieren, meren, strand en bomen. Hier staat ook wat een brug kost.
+- `src/client/Verkeer.client.luau`: de auto's op de wegen.
 - `tools/bouw.py`: maakt `installeer.lua` en `LoadenCityTycoon.rbxlx` opnieuw uit `src/` (`python3 tools/bouw.py`).
 - `src/server/Main.server.luau`: wereld, economie, plaatsen, opslaan.
 - `src/client/Client.client.luau`: HUD en bouwmenu.

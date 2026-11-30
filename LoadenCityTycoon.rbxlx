@@ -3860,10 +3860,17 @@ local function worldAt(screenPos: Vector2): Vector3?
 end
 
 local function pointer(): Vector3?
-	if lastTouch then
-		return worldAt(lastTouch)
+	local p = if lastTouch then worldAt(lastTouch) else mouse.Hit.Position
+	-- Wijs je naar water? Dan raak je de bodem van de rivier. Neem dan de plek op
+	-- grondhoogte (y = 0), anders schuift je brug een vakje op.
+	if p and p.Y < -0.5 then
+		local cam = workspace.CurrentCamera
+		local ray = if lastTouch then cam:ScreenPointToRay(lastTouch.X, lastTouch.Y) else mouse.UnitRay
+		if ray.Direction.Y < -0.01 then
+			p = ray.Origin + ray.Direction * (-ray.Origin.Y / ray.Direction.Y)
+		end
 	end
-	return mouse.Hit.Position
+	return p
 end
 
 -- Buren-bonus vooraf tonen ----------------------------------------------------------
@@ -4214,12 +4221,12 @@ UserInputService.InputBegan:Connect(function(input, processed)
 		lastTouch = nil
 		clearDrag()
 		dragging = true
-		local p = mouse.Hit.Position
+		local p = pointer() or mouse.Hit.Position
 		local gx, gz = Config.SnapCell(selected, p.X, p.Z)
 		addDragCell(gx, gz)
 	elseif input.UserInputType == Enum.UserInputType.MouseButton1 and mode then
 		lastTouch = nil
-		act(mouse.Hit.Position)
+		act(pointer() or mouse.Hit.Position)
 	elseif input.UserInputType == Enum.UserInputType.Touch then
 		touchStart = Vector2.new(input.Position.X, input.Position.Y)
 		touchTime = os.clock()
