@@ -55,6 +55,25 @@ local function meer(u: number, v: number): (number, number)
 	return afstand / r + 0.18 * math.noise(u * 0.18, v * 0.18, 6.6), r
 end
 
+-- Midden en straal van het meertje in dal (i, j), in vakjes
+function Landschap.MeerMidden(i: number, j: number): (number, number, number)
+	local mu = i * DAL + MIDDEN - 20 + 5 * math.noise(i + 0.2, j + 0.7, 1.1)
+	local mv = j * DAL + MIDDEN - 18 + 5 * math.noise(i + 0.6, j + 0.1, 2.2)
+	local r = 7 + 3 * math.noise(i + 0.9, j + 0.4, 3.3)
+	return mu, mv, r
+end
+
+-- Voor vissen en uitjes: in welk dal ligt vakje-coordinaat u? Is dit water een meer of rivier?
+Landschap.Dal = dal
+Landschap.MIDDEN = MIDDEN
+Landschap.DAL = DAL
+function Landschap.IsMeer(gx: number, gz: number): boolean
+	return (meer(gx + 0.5, gz + 0.5)) < 1
+end
+
+-- Andere onderdelen (zoals de visplek) kunnen vakjes reserveren: function(gx, gz) -> reden of nil
+Landschap.Gereserveerd = nil :: any
+
 -- Hoe hoog is de heuvel hier (in studs)? 0 in het vlakke dal.
 local function heuvel(u: number, v: number): number
 	local _, cx = dal(u)
@@ -100,6 +119,10 @@ function Landschap.Past(def, gx: number, gz: number): (boolean, string?)
 	for x = gx, gx + def.cells[1] - 1 do
 		for z = gz, gz + def.cells[2] - 1 do
 			local s = Landschap.Soort(x, z)
+			local bezet = Landschap.Gereserveerd and Landschap.Gereserveerd(x, z)
+			if bezet then
+				return false, bezet
+			end
 			if s == "heuvel" then
 				return false, "Te steil, hier liggen heuvels"
 			elseif s == "water" and not def.isRoad then
@@ -304,8 +327,7 @@ function Landschap.MaakTegel(i: number, j: number, parent: Instance)
 		task.wait()
 	end
 	-- Een bootje op het meer
-	local mu = i * DAL + MIDDEN - 20 + 5 * math.noise(i + 0.2, j + 0.7, 1.1)
-	local mv = j * DAL + MIDDEN - 18 + 5 * math.noise(i + 0.6, j + 0.1, 2.2)
+	local mu, mv = Landschap.MeerMidden(i, j)
 	local cs = Config.CellSize
 	if Landschap.Soort(math.floor(mu), math.floor(mv)) == "water" then
 		bootje(folder, Vector3.new(mu * cs, Landschap.WaterY, mv * cs))

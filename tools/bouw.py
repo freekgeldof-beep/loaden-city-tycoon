@@ -12,10 +12,15 @@ SCRIPTS = [
     ("ModuleScript", "Landschap", "shared", "src/shared/Landschap.luau"),
     ("ModuleScript", "Autos", "shared", "src/shared/Autos.luau"),
     ("ModuleScript", "Geluid", "shared", "src/shared/Geluid.luau"),
+    ("ModuleScript", "Uitjes", "shared", "src/shared/Uitjes.luau"),
+    ("ModuleScript", "Interieur", "shared", "src/shared/Interieur.luau"),
+    ("ModuleScript", "Pret", "SSS", "src/server/Pret.luau"),
     ("Script", "Main", "SSS", "src/server/Main.server.luau"),
     ("LocalScript", "Client", "SPS", "src/client/Client.client.luau"),
     ("LocalScript", "Verkeer", "SPS", "src/client/Verkeer.client.luau"),
     ("LocalScript", "Geluid", "SPS", "src/client/Geluid.client.luau"),
+    ("LocalScript", "Pret", "SPS", "src/client/Pret.client.luau"),
+    ("LocalScript", "Binnen", "SPS", "src/client/Binnen.client.luau"),
 ]
 
 
