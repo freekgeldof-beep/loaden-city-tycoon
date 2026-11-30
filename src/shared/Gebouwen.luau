@@ -59,16 +59,19 @@ function Kit.new(def, gx: number, gz: number, parent: Instance, richting: number
 	local cs = Config.CellSize
 	local k = setmetatable({}, Kit)
 	richting = DRAAI[richting or 0] and richting or 0
+	def = def.basis or def -- altijd het ongedraaide gebouw
 	k.def = def
 	k.v = def.variant or 0
-	local cx, cz = def.cells[1], def.cells[2]
+	-- De voorgevel is altijd de breedte uit Config (cells[1]); het gebouw zelf staat
+	-- een kwartslag gedraaid op het land als de deur naar -X of +X wijst.
+	local fx, fz = def.cells[1], def.cells[2]
 	if richting >= 2 then
-		cx, cz = cz, cx -- een kwartslag gedraaid: breedte en diepte wisselen
+		fx, fz = fz, fx
 	end
-	k.w = cx * cs - 0.6
-	k.d = cz * cs - 0.6
+	k.w = def.cells[1] * cs - 0.6
+	k.d = def.cells[2] * cs - 0.6
 	k.h = def.height
-	k.base = CFrame.new((gx + def.cells[1] / 2) * cs, 0.2, (gz + def.cells[2] / 2) * cs) * CFrame.Angles(0, DRAAI[richting], 0)
+	k.base = CFrame.new((gx + fx / 2) * cs, 0.2, (gz + fz / 2) * cs) * CFrame.Angles(0, DRAAI[richting], 0)
 	k.parent = parent
 	k.count = 0
 	k.top = 0
@@ -1306,7 +1309,7 @@ end
 -- Aan welke kant van het gebouw ligt de meeste weg? Daar komt de voordeur.
 -- isRoad(x, z) zegt of op dat vakje een weg ligt. Geeft 0 = -Z, 1 = +Z, 2 = -X, 3 = +X, of nil zonder weg.
 -- Server en client gebruiken allebei deze functie, zodat het spookblok dezelfde kant laat zien.
-function Gebouwen.WegKant(def, gx: number, gz: number, isRoad): number?
+function Gebouwen.WegKant(def, gx: number, gz: number, isRoad, toegestaan: { number }?): number?
 	local w, d = def.cells[1], def.cells[2]
 	local counts = { [0] = 0, [1] = 0, [2] = 0, [3] = 0 }
 	for x = gx, gx + w - 1 do
@@ -1326,12 +1329,64 @@ function Gebouwen.WegKant(def, gx: number, gz: number, isRoad): number?
 		end
 	end
 	local best, bestCount = nil, 0
-	for side = 0, 3 do
+	for _, side in toegestaan or { 0, 1, 2, 3 } do
 		if counts[side] > bestCount then
 			best, bestCount = side, counts[side]
 		end
 	end
 	return best
+end
+
+-- Voetafdruk op het land voor een richting: bij -X/+X staat een niet-vierkant gebouw dwars,
+-- dan wisselen de vakjes (3x1 wordt 1x3). Geeft een kopie van def met gedraaide cells
+-- (def.basis = het origineel), of def zelf als er niets verandert.
+local gedraaid = {}
+function Gebouwen.Voetafdruk(def, richting: number?)
+	def = def.basis or def
+	if (richting or 0) < 2 or def.cells[1] == def.cells[2] then
+		return def
+	end
+	local kopie = gedraaid[def]
+	if not kopie then
+		kopie = table.clone(def)
+		kopie.cells = { def.cells[2], def.cells[1] }
+		kopie.basis = def
+		gedraaid[def] = kopie
+	end
+	return kopie
+end
+
+-- Kiest automatisch de richting voor een gebouw onder het punt (x, z): de kant met
+-- de meeste weg vóór de voorgevel, zodat bijvoorbeeld een rijtjeshuis met de lange
+-- kant langs de weg komt. toegestaan (optioneel): lijst met richtingen die mogen.
+-- Geeft richting, voetafdruk-def, gx, gz terug.
+function Gebouwen.KiesRichting(def, x: number, z: number, isRoad, toegestaan: { number }?)
+	local beste, besteScore, besteDef, bgx, bgz = nil, 0, nil, 0, 0
+	for _, f in toegestaan or { 0, 1, 2, 3 } do
+		local fdef = Gebouwen.Voetafdruk(def, f)
+		local gx, gz = Config.SnapCell(fdef, x, z)
+		local w, d = fdef.cells[1], fdef.cells[2]
+		local score = 0
+		if f == 0 or f == 1 then
+			local rz = f == 0 and gz - 1 or gz + d
+			for cx = gx, gx + w - 1 do
+				if isRoad(cx, rz) then
+					score += 1
+				end
+			end
+		else
+			local rx = f == 2 and gx - 1 or gx + w
+			for cz = gz, gz + d - 1 do
+				if isRoad(rx, cz) then
+					score += 1
+				end
+			end
+		end
+		if beste == nil or score > besteScore then
+			beste, besteScore, besteDef, bgx, bgz = f, score, fdef, gx, gz
+		end
+	end
+	return beste, besteDef, bgx, bgz
 end
 
 -- Richting als wereldvector (waar de voordeur naar kijkt)

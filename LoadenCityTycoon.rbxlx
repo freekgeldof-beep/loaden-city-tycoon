@@ -513,16 +513,19 @@ function Kit.new(def, gx: number, gz: number, parent: Instance, richting: number
 	local cs = Config.CellSize
 	local k = setmetatable({}, Kit)
 	richting = DRAAI[richting or 0] and richting or 0
+	def = def.basis or def -- altijd het ongedraaide gebouw
 	k.def = def
 	k.v = def.variant or 0
-	local cx, cz = def.cells[1], def.cells[2]
+	-- De voorgevel is altijd de breedte uit Config (cells[1]); het gebouw zelf staat
+	-- een kwartslag gedraaid op het land als de deur naar -X of +X wijst.
+	local fx, fz = def.cells[1], def.cells[2]
 	if richting >= 2 then
-		cx, cz = cz, cx -- een kwartslag gedraaid: breedte en diepte wisselen
+		fx, fz = fz, fx
 	end
-	k.w = cx * cs - 0.6
-	k.d = cz * cs - 0.6
+	k.w = def.cells[1] * cs - 0.6
+	k.d = def.cells[2] * cs - 0.6
 	k.h = def.height
-	k.base = CFrame.new((gx + def.cells[1] / 2) * cs, 0.2, (gz + def.cells[2] / 2) * cs) * CFrame.Angles(0, DRAAI[richting], 0)
+	k.base = CFrame.new((gx + fx / 2) * cs, 0.2, (gz + fz / 2) * cs) * CFrame.Angles(0, DRAAI[richting], 0)
 	k.parent = parent
 	k.count = 0
 	k.top = 0
@@ -1760,7 +1763,7 @@ end
 -- Aan welke kant van het gebouw ligt de meeste weg? Daar komt de voordeur.
 -- isRoad(x, z) zegt of op dat vakje een weg ligt. Geeft 0 = -Z, 1 = +Z, 2 = -X, 3 = +X, of nil zonder weg.
 -- Server en client gebruiken allebei deze functie, zodat het spookblok dezelfde kant laat zien.
-function Gebouwen.WegKant(def, gx: number, gz: number, isRoad): number?
+function Gebouwen.WegKant(def, gx: number, gz: number, isRoad, toegestaan: { number }?): number?
 	local w, d = def.cells[1], def.cells[2]
 	local counts = { [0] = 0, [1] = 0, [2] = 0, [3] = 0 }
 	for x = gx, gx + w - 1 do
@@ -1780,12 +1783,64 @@ function Gebouwen.WegKant(def, gx: number, gz: number, isRoad): number?
 		end
 	end
 	local best, bestCount = nil, 0
-	for side = 0, 3 do
+	for _, side in toegestaan or { 0, 1, 2, 3 } do
 		if counts[side] > bestCount then
 			best, bestCount = side, counts[side]
 		end
 	end
 	return best
+end
+
+-- Voetafdruk op het land voor een richting: bij -X/+X staat een niet-vierkant gebouw dwars,
+-- dan wisselen de vakjes (3x1 wordt 1x3). Geeft een kopie van def met gedraaide cells
+-- (def.basis = het origineel), of def zelf als er niets verandert.
+local gedraaid = {}
+function Gebouwen.Voetafdruk(def, richting: number?)
+	def = def.basis or def
+	if (richting or 0) < 2 or def.cells[1] == def.cells[2] then
+		return def
+	end
+	local kopie = gedraaid[def]
+	if not kopie then
+		kopie = table.clone(def)
+		kopie.cells = { def.cells[2], def.cells[1] }
+		kopie.basis = def
+		gedraaid[def] = kopie
+	end
+	return kopie
+end
+
+-- Kiest automatisch de richting voor een gebouw onder het punt (x, z): de kant met
+-- de meeste weg vóór de voorgevel, zodat bijvoorbeeld een rijtjeshuis met de lange
+-- kant langs de weg komt. toegestaan (optioneel): lijst met richtingen die mogen.
+-- Geeft richting, voetafdruk-def, gx, gz terug.
+function Gebouwen.KiesRichting(def, x: number, z: number, isRoad, toegestaan: { number }?)
+	local beste, besteScore, besteDef, bgx, bgz = nil, 0, nil, 0, 0
+	for _, f in toegestaan or { 0, 1, 2, 3 } do
+		local fdef = Gebouwen.Voetafdruk(def, f)
+		local gx, gz = Config.SnapCell(fdef, x, z)
+		local w, d = fdef.cells[1], fdef.cells[2]
+		local score = 0
+		if f == 0 or f == 1 then
+			local rz = f == 0 and gz - 1 or gz + d
+			for cx = gx, gx + w - 1 do
+				if isRoad(cx, rz) then
+					score += 1
+				end
+			end
+		else
+			local rx = f == 2 and gx - 1 or gx + w
+			for cz = gz, gz + d - 1 do
+				if isRoad(rx, cz) then
+					score += 1
+				end
+			end
+		end
+		if beste == nil or score > besteScore then
+			beste, besteScore, besteDef, bgx, bgz = f, score, fdef, gx, gz
+		end
+	end
+	return beste, besteDef, bgx, bgz
 end
 
 -- Richting als wereldvector (waar de voordeur naar kijkt)
@@ -2485,10 +2540,21 @@ local function isRoadAt(s: State, x: number, z: number): boolean
 end
 
 -- Aan welke kant ligt de meeste weg? Daar komt de voordeur (0 = -Z, 1 = +Z, 2 = -X, 3 = +X).
-local function roadFacing(s: State, def, gx: number, gz: number): number?
-	return Gebouwen.WegKant(def, gx, gz, function(x, z)
+-- def is de voetafdruk op het land. Een niet-vierkant gebouw dat al staat kan alleen nog
+-- omdraaien (voor <-> achter), want een kwartslag zou een andere plek op het land vragen.
+local function roadFacing(s: State, def, gx: number, gz: number, current: number?): number?
+	local best = Gebouwen.WegKant(def, gx, gz, function(x, z)
 		return isRoadAt(s, x, z)
 	end)
+	if best and current and def.cells[1] ~= def.cells[2] and (best >= 2) ~= (current >= 2) then
+		-- alleen de twee lange kanten tellen
+		local fam = current >= 2 and { 2, 3 } or { 0, 1 }
+		local ok = Gebouwen.WegKant(def, gx, gz, function(x, z)
+			return isRoadAt(s, x, z)
+		end, fam)
+		return ok
+	end
+	return best
 end
 
 local DIRS = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } }
@@ -2653,7 +2719,7 @@ local function updateRec(s: State, rec)
 	-- Voordeur naar de weg: draai het gebouw als er aan een andere kant (meer) weg ligt.
 	-- (niet als de speler zelf een richting heeft gekozen)
 	if rec.def.cat ~= Config.CatPower and not rec.fixed then
-		local facing = roadFacing(s, rec.def, rec.gx, rec.gz)
+		local facing = roadFacing(s, rec.def, rec.gx, rec.gz, rec.facing)
 		if facing and facing ~= rec.facing then
 			rec.facing = facing
 			rec.model:ClearAllChildren() -- ook het "Geen weg!"-bordje; dat komt hieronder zo nodig terug
@@ -2721,8 +2787,10 @@ local function isFacing(f: any): boolean
 	return typeof(f) == "number" and (f == 0 or f == 1 or f == 2 or f == 3)
 end
 
--- facing: gekozen richting van de voordeur (0-3), of nil = automatisch naar de weg.
-local function addBuilding(s: State, def, gx: number, gz: number, skipRecalc: boolean?, facing: number?)
+-- def = de voetafdruk op het land (Gebouwen.Voetafdruk; bij een gedraaid gebouw een kopie).
+-- facing: richting van de voordeur (0-3), of nil = automatisch naar de weg.
+-- fixed: de speler heeft zelf gedraaid, dan draait het gebouw later niet meer vanzelf.
+local function addBuilding(s: State, def, gx: number, gz: number, skipRecalc: boolean?, facing: number?, fixed: boolean?)
 	local model = Instance.new("Model")
 	model.Name = def.name
 	-- De client gebruikt deze attributen om de buren-bonus vooraf te tonen
@@ -2731,19 +2799,22 @@ local function addBuilding(s: State, def, gx: number, gz: number, skipRecalc: bo
 	model:SetAttribute("GZ", gz)
 	model.Parent = s.folder
 	s.cur = model
-	local fixed = isFacing(facing)
-	if def.cat == Config.CatPower then
-		buildInfra(s, def, gx, gz)
-		facing = 0
-	elseif not def.isRoad then
-		if not fixed then
-			facing = roadFacing(s, def, gx, gz) or 0
+	if def.cat == Config.CatPower or def.isRoad then
+		facing, fixed = 0, false
+		if def.cat == Config.CatPower then
+			buildInfra(s, def, gx, gz)
+		end
+	else
+		if not isFacing(facing) then
+			facing = roadFacing(s, def, gx, gz, def.basis and 2 or 0) or (def.basis and 2 or 0)
+			fixed = false
 		end
 		buildModel(s, def, gx, gz, facing)
 	end
+	model:SetAttribute("Richting", facing) -- de client leest hieruit de gedraaide voetafdruk
 	s.cur = s.folder
 
-	local rec = { id = def.id, gx = gx, gz = gz, def = def, model = model, income = 0, base = 0, connected = false, facing = facing, fixed = fixed }
+	local rec = { id = def.id, gx = gx, gz = gz, def = def, model = model, income = 0, base = 0, connected = false, facing = facing, fixed = fixed == true }
 	for x = gx, gx + def.cells[1] - 1 do
 		for z = gz, gz + def.cells[2] - 1 do
 			s.occ[key(x, z)] = rec
@@ -2772,8 +2843,8 @@ local function save(player: Player)
 	end
 	local buildingList = {}
 	for _, rec in s.list do
-		-- f = zelf gekozen richting van de voordeur (alleen als de speler die heeft gedraaid)
-		table.insert(buildingList, { id = rec.id, gx = rec.gx, gz = rec.gz, f = rec.fixed and rec.facing or nil })
+		-- f = richting van de voordeur, m = 1 als de speler die zelf heeft gekozen
+		table.insert(buildingList, { id = rec.id, gx = rec.gx, gz = rec.gz, f = rec.facing, m = rec.fixed and 1 or 0 })
 	end
 	local data = { coins = s.coins, parcels = parcelList, buildings = buildingList }
 	for _ = 1, 3 do
@@ -2927,8 +2998,17 @@ local function setup(player: Player)
 			local def = type(b) == "table" and Config.ById[b.id]
 			if def and isInt(b.gx) and isInt(b.gz) then
 				local gx, gz = b.gx + dx * Config.ParcelCells, b.gz + dz * Config.ParcelCells
+				local f, fixed = nil, false
+				if isFacing(b.f) then
+					if b.m ~= nil then
+						f, fixed = b.f, b.m == 1
+					elseif b.f < 2 or def.cells[1] == def.cells[2] then
+						f, fixed = b.f, true -- opgeslagen met een oudere versie
+					end
+				end
+				def = Gebouwen.Voetafdruk(def, f)
 				if footprintOk(s, def, gx, gz) then
-					addBuilding(s, def, gx, gz, true, isFacing(b.f) and b.f or nil)
+					addBuilding(s, def, gx, gz, true, f, fixed)
 				else
 					-- Past niet meer (bijvoorbeeld omdat een gebouw groter is geworden): geld terug.
 					refund += def.cost
@@ -2985,8 +3065,23 @@ placeFn.OnServerInvoke = function(player, id, worldPos, facing)
 	if Config.GetTier(s.pop) < def.tier then
 		return false, "Nog niet ontgrendeld"
 	end
-	local gx, gz = Config.SnapCell(def, worldPos.X, worldPos.Z)
-	local cost = Landschap.Kosten(def, gx, gz)
+	-- Richting: zelf gekozen (0-3) of automatisch met de voorgevel naar de weg.
+	-- Bij -X/+X staat een niet-vierkant gebouw dwars en wisselen de vakjes (3x1 wordt 1x3).
+	local gx, gz
+	local fixed = false
+	if def.isRoad or def.cat == Config.CatPower then
+		facing = 0
+		gx, gz = Config.SnapCell(def, worldPos.X, worldPos.Z)
+	elseif isFacing(facing) then
+		fixed = true
+		def = Gebouwen.Voetafdruk(def, facing)
+		gx, gz = Config.SnapCell(def, worldPos.X, worldPos.Z)
+	else
+		facing, def, gx, gz = Gebouwen.KiesRichting(def, worldPos.X, worldPos.Z, function(x, z)
+			return isRoadAt(s, x, z)
+		end)
+	end
+	local cost = Landschap.Kosten(def, gx, gz) -- een weg over water (brug) is duurder
 	if s.coins < cost then
 		return false, "Te weinig munten"
 	end
@@ -3000,7 +3095,7 @@ placeFn.OnServerInvoke = function(player, id, worldPos, facing)
 		return false, "Bouw eerst een weg ernaast"
 	end
 	s.coins -= cost
-	local rec = addBuilding(s, def, gx, gz, nil, isFacing(facing) and facing or nil)
+	local rec = addBuilding(s, def, gx, gz, nil, facing, fixed)
 	push(player, s)
 	if def.isRoad then
 		table.insert(s.roadUndo, { rec }) -- rechts klikken haalt hem weer weg
@@ -3800,6 +3895,10 @@ local function getOcc()
 	if f then
 		for _, m in f:GetChildren() do
 			local def = Config.ById[m:GetAttribute("BuildingId") or ""]
+			if def then
+				-- dwars gedraaide gebouwen nemen andere vakjes in (3x1 wordt 1x3)
+				def = Gebouwen.Voetafdruk(def, m:GetAttribute("Richting"))
+			end
 			local gx, gz = m:GetAttribute("GX"), m:GetAttribute("GZ")
 			if def and gx and gz then
 				local rec = { def = def, gx = gx, gz = gz, model = m }
@@ -3906,7 +4005,7 @@ end
 
 local function updatePreview(def, gx: number, gz: number)
 	-- Alleen opnieuw rekenen als de plek verandert of er iets gebouwd/gesloopt is
-	local k = def.id .. ":" .. gx .. "," .. gz
+	local k = def.id .. ":" .. def.cells[1] .. ":" .. gx .. "," .. gz
 	if k == lastPreview and occCache then
 		return
 	end
@@ -4012,8 +4111,26 @@ RunService.RenderStepped:Connect(function()
 		ghost.Position = Vector3.new((px + 0.5) * Config.ParcelSize, 0.8, (pz + 0.5) * Config.ParcelSize)
 		ghost.Color = (canBuy(px, pz) and state.coins >= state.parcelCost) and GREEN or RED
 	elseif mode == "build" and selected then
-		local def = selected
-		local gx, gz = Config.SnapCell(def, p.X, p.Z)
+		-- Richting kiezen: zelf gedraaid, of automatisch met de voorgevel naar de weg.
+		-- def wordt de voetafdruk op het land (bij -X/+X wisselen de vakjes).
+		local def, gx, gz, f = selected, 0, 0, 0
+		if selected.isRoad or selected.cat == Config.CatPower then
+			gx, gz = Config.SnapCell(def, p.X, p.Z)
+		elseif chosenFacing() then
+			f = chosenFacing() :: number
+			def = Gebouwen.Voetafdruk(selected, f)
+			gx, gz = Config.SnapCell(def, p.X, p.Z)
+		else
+			f, def, gx, gz = Gebouwen.KiesRichting(selected, p.X, p.Z, isRoadCell)
+		end
+		local size = Vector3.new(def.cells[1] * cs, ghost.Size.Y, def.cells[2] * cs)
+		if ghost.Size ~= size then
+			ghost.Size = size
+			if rangePart then
+				local r = Config.ServiceRange(selected)
+				rangePart.Size = Vector3.new((def.cells[1] + 2 * r) * cs, 0.2, (def.cells[2] + 2 * r) * cs)
+			end
+		end
 		ghost.Position = Vector3.new((gx + def.cells[1] / 2) * cs, ghost.Size.Y / 2 + 0.2, (gz + def.cells[2] / 2) * cs)
 		local roadOk = def.isRoad or Config.HasRoad(def, gx, gz, isRoadCell)
 		local landOk = Landschap.Past(def, gx, gz)
@@ -4022,7 +4139,6 @@ RunService.RenderStepped:Connect(function()
 			rangePart.Position = Vector3.new(ghost.Position.X, 0.45, ghost.Position.Z)
 		end
 		if doorMarker then
-			local f = chosenFacing() or Gebouwen.WegKant(def, gx, gz, isRoadCell) or 0
 			local dir = Gebouwen.Richting[f]
 			local half = (f >= 2 and def.cells[1] or def.cells[2]) * cs / 2
 			local mid = Vector3.new(ghost.Position.X, 0, ghost.Position.Z)

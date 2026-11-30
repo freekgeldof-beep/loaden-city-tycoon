@@ -538,6 +538,10 @@ local function getOcc()
 	if f then
 		for _, m in f:GetChildren() do
 			local def = Config.ById[m:GetAttribute("BuildingId") or ""]
+			if def then
+				-- dwars gedraaide gebouwen nemen andere vakjes in (3x1 wordt 1x3)
+				def = Gebouwen.Voetafdruk(def, m:GetAttribute("Richting"))
+			end
 			local gx, gz = m:GetAttribute("GX"), m:GetAttribute("GZ")
 			if def and gx and gz then
 				local rec = { def = def, gx = gx, gz = gz, model = m }
@@ -644,7 +648,7 @@ end
 
 local function updatePreview(def, gx: number, gz: number)
 	-- Alleen opnieuw rekenen als de plek verandert of er iets gebouwd/gesloopt is
-	local k = def.id .. ":" .. gx .. "," .. gz
+	local k = def.id .. ":" .. def.cells[1] .. ":" .. gx .. "," .. gz
 	if k == lastPreview and occCache then
 		return
 	end
@@ -750,8 +754,26 @@ RunService.RenderStepped:Connect(function()
 		ghost.Position = Vector3.new((px + 0.5) * Config.ParcelSize, 0.8, (pz + 0.5) * Config.ParcelSize)
 		ghost.Color = (canBuy(px, pz) and state.coins >= state.parcelCost) and GREEN or RED
 	elseif mode == "build" and selected then
-		local def = selected
-		local gx, gz = Config.SnapCell(def, p.X, p.Z)
+		-- Richting kiezen: zelf gedraaid, of automatisch met de voorgevel naar de weg.
+		-- def wordt de voetafdruk op het land (bij -X/+X wisselen de vakjes).
+		local def, gx, gz, f = selected, 0, 0, 0
+		if selected.isRoad or selected.cat == Config.CatPower then
+			gx, gz = Config.SnapCell(def, p.X, p.Z)
+		elseif chosenFacing() then
+			f = chosenFacing() :: number
+			def = Gebouwen.Voetafdruk(selected, f)
+			gx, gz = Config.SnapCell(def, p.X, p.Z)
+		else
+			f, def, gx, gz = Gebouwen.KiesRichting(selected, p.X, p.Z, isRoadCell)
+		end
+		local size = Vector3.new(def.cells[1] * cs, ghost.Size.Y, def.cells[2] * cs)
+		if ghost.Size ~= size then
+			ghost.Size = size
+			if rangePart then
+				local r = Config.ServiceRange(selected)
+				rangePart.Size = Vector3.new((def.cells[1] + 2 * r) * cs, 0.2, (def.cells[2] + 2 * r) * cs)
+			end
+		end
 		ghost.Position = Vector3.new((gx + def.cells[1] / 2) * cs, ghost.Size.Y / 2 + 0.2, (gz + def.cells[2] / 2) * cs)
 		local roadOk = def.isRoad or Config.HasRoad(def, gx, gz, isRoadCell)
 		local landOk = Landschap.Past(def, gx, gz)
@@ -760,7 +782,6 @@ RunService.RenderStepped:Connect(function()
 			rangePart.Position = Vector3.new(ghost.Position.X, 0.45, ghost.Position.Z)
 		end
 		if doorMarker then
-			local f = chosenFacing() or Gebouwen.WegKant(def, gx, gz, isRoadCell) or 0
 			local dir = Gebouwen.Richting[f]
 			local half = (f >= 2 and def.cells[1] or def.cells[2]) * cs / 2
 			local mid = Vector3.new(ghost.Position.X, 0, ghost.Position.Z)
