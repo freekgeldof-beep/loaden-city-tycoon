@@ -122,8 +122,8 @@ local paneel = Instance.new("Frame")
 paneel.Name = "PretPaneel"
 paneel.BackgroundColor3 = Color3.fromRGB(120, 200, 255)
 paneel.Size = UDim2.fromOffset(190, 84)
--- Bovenaan, rechts van het muntenpaneel en de geluidsknop: links staat het chatvenster van Roblox
-paneel.Position = UDim2.fromOffset(420, 12)
+-- Links, onder het chatvenster van Roblox (dat is ongeveer 312 px hoog vanaf boven), boven het bouwmenu
+paneel.Position = UDim2.fromOffset(12, 330)
 paneel.Parent = gui
 hoek(paneel, 12)
 local emmerLabel = tekst(paneel, "", 15)
