@@ -201,6 +201,7 @@ type State = {
 	autos: { Model }, -- geparkeerde en geleende auto's van deze speler
 	noRoad: number, -- gebouwen zonder weg
 	roadUndo: { { any } }, -- laatst gebouwde stukken weg, om ongedaan te maken
+	verbind: { [string]: number }, -- per spoorvakje: welke kanten verbonden zijn (zie Vervoer.Bit)
 	wissel: { any }, -- stations die net spoor kregen of kwijtraakten (buren opnieuw rekenen)
 }
 
@@ -330,6 +331,14 @@ end
 local function isRailAt(s: State, x: number, z: number): boolean
 	local rec = s.occ[key(x, z)]
 	return rec ~= nil and (rec.def.isRail == true or rec.spoor == true)
+end
+
+-- Ligt er spoor op x, z dat ook echt verbonden is met het spoor op vx, vz (de buurman)?
+local function spoorVerbonden(s: State, vx: number, vz: number, x: number, z: number): boolean
+	if not isRailAt(s, x, z) then
+		return false
+	end
+	return Vervoer.Verbonden(s.verbind[key(vx, vz)], s.verbind[key(x, z)], x - vx, z - vz)
 end
 
 -- Aan welke kant ligt de meeste weg? Daar komt de voordeur (0 = -Z, 1 = +Z, 2 = -X, 3 = +X).
@@ -513,17 +522,21 @@ local function drawRoad(s: State, rec)
 	end
 	if rec.spoor then
 		-- Spoorwegovergang: rails in het asfalt, andreaskruis en slagbomen
+		model:SetAttribute("Verbind", s.verbind[key(rec.gx, rec.gz)])
 		Vervoer.TekenOverweg(model, rec.gx, rec.gz, function(x, z)
-			return isRailAt(s, x, z)
+			return spoorVerbonden(s, rec.gx, rec.gz, x, z)
 		end)
+	else
+		model:SetAttribute("Verbind", nil)
 	end
 	s.cur = prev
 end
 
 local function drawRail(s: State, rec)
 	rec.model:ClearAllChildren()
+	rec.model:SetAttribute("Verbind", s.verbind[key(rec.gx, rec.gz)])
 	Vervoer.TekenSpoor(rec.model, rec.gx, rec.gz, function(x, z)
-		return isRailAt(s, x, z)
+		return spoorVerbonden(s, rec.gx, rec.gz, x, z)
 	end)
 end
 
@@ -950,7 +963,7 @@ local function save(player: Player)
 	for _, rec in s.list do
 		-- f = richting van de voordeur, m = 1 als de speler die zelf heeft gekozen
 		-- s = 1: op deze weg ligt ook spoor (een overweg)
-		table.insert(buildingList, { id = rec.id, gx = rec.gx, gz = rec.gz, f = rec.facing, m = rec.fixed and 1 or 0, s = rec.spoor and 1 or nil })
+		table.insert(buildingList, { id = rec.id, gx = rec.gx, gz = rec.gz, f = rec.facing, m = rec.fixed and 1 or 0, s = rec.spoor and 1 or nil, v = (rec.def.isRail or rec.spoor) and s.verbind[key(rec.gx, rec.gz)] or nil })
 	end
 	local data = { coins = s.coins, parcels = parcelList, buildings = buildingList }
 	for _ = 1, 3 do
@@ -1028,6 +1041,7 @@ local function setup(player: Player)
 		noRoad = 0,
 		roadUndo = {},
 		wissel = {},
+		verbind = {},
 		autos = {},
 	}
 	states[player] = s
@@ -1116,6 +1130,9 @@ local function setup(player: Player)
 				end
 				def = Gebouwen.Voetafdruk(def, f)
 				if footprintOk(s, def, gx, gz) then
+					if isInt(b.v) and b.v >= 0 and b.v < 16 and (def.isRail or b.s == 1) then
+						s.verbind[key(gx, gz)] = b.v
+					end
 					local rec = addBuilding(s, def, gx, gz, true, f, fixed)
 					if b.s == 1 and def.isRoad then
 						zetOverweg(s, rec, true)
@@ -1124,6 +1141,20 @@ local function setup(player: Player)
 					-- Past niet meer (bijvoorbeeld omdat een gebouw groter is geworden): geld terug.
 					refund += def.cost
 				end
+			end
+		end
+		-- Spoor uit een oudere versie (zonder verbindingen): verbind met alle buren met spoor,
+		-- zoals het toen werkte.
+		for _, rec in s.list do
+			local k = key(rec.gx, rec.gz)
+			if (rec.def.isRail or rec.spoor) and s.verbind[k] == nil then
+				local mask = 0
+				for _, d in Vervoer.RICHTINGEN do
+					if isRailAt(s, rec.gx + d.X, rec.gz + d.Z) then
+						mask = bit32.bor(mask, Vervoer.Bit(d.X, d.Z))
+					end
+				end
+				s.verbind[k] = mask
 			end
 		end
 		if refund > 0 then
@@ -1212,15 +1243,19 @@ placeFn.OnServerInvoke = function(player, id, worldPos, facing)
 	if not fits then
 		return false, why
 	end
-	if not Config.HasRoad(def, gx, gz, function(x, z)
+	local heeftWeg = Config.HasRoad(def, gx, gz, function(x, z)
 		return isRoadAt(s, x, z)
-	end) then
-		return false, "Bouw eerst een weg ernaast"
-	end
+	end)
 	if def.needsRail and not Vervoer.HasRail(def, gx, gz, function(x, z)
 		return isRailAt(s, x, z)
 	end) then
+		if not heeftWeg then
+			return false, "Een station heeft spoor aan de ene kant en een weg aan de andere kant nodig"
+		end
 		return false, "Leg eerst spoor ernaast (het perron komt aan de spoorkant)"
+	end
+	if not heeftWeg then
+		return false, "Bouw eerst een weg ernaast"
 	end
 	s.coins -= cost
 	local rec = addBuilding(s, def, gx, gz, nil, facing, fixed)
@@ -1457,6 +1492,75 @@ roadsFn.OnServerInvoke = function(player, cells, roadId)
 end
 
 -- Spoor leggen ------------------------------------------------------------------------------
+
+-- Verbindt de gesleepte vakjes met elkaar (in de volgorde van slepen) en de uiteinden met het
+-- spoor dat er al lag: rechtdoor, of een los eindje dat precies naar dit vakje wijst.
+-- Een spoor dat ernaast ligt (parallel) wordt dus niet verbonden.
+-- Nieuw stuk spoor: nog nergens mee verbonden (ook oude verbindingen van buren naar hier vergeten)
+local function nieuwSpoor(s: State, gx: number, gz: number)
+	s.verbind[key(gx, gz)] = 0
+	for _, d in Vervoer.RICHTINGEN do
+		local nk = key(gx + d.X, gz + d.Z)
+		local nm = s.verbind[nk]
+		if nm then
+			s.verbind[nk] = bit32.band(nm, bit32.bnot(Vervoer.Bit(-d.X, -d.Z)))
+		end
+	end
+end
+
+local function verbindLijn(s: State, lijn)
+	local veranderd = {}
+	local function maak(ax: number, az: number, bx: number, bz: number)
+		local ka, kb = key(ax, az), key(bx, bz)
+		s.verbind[ka] = bit32.bor(s.verbind[ka] or 0, Vervoer.Bit(bx - ax, bz - az))
+		s.verbind[kb] = bit32.bor(s.verbind[kb] or 0, Vervoer.Bit(ax - bx, az - bz))
+		veranderd[ka] = { ax, az }
+		veranderd[kb] = { bx, bz }
+	end
+	local inLijn = {}
+	for _, c in lijn do
+		if c then
+			inLijn[key(c[1], c[2])] = true
+		end
+	end
+	for i = 2, #lijn do
+		local a, b = lijn[i - 1], lijn[i]
+		if a and b and math.abs(a[1] - b[1]) + math.abs(a[2] - b[2]) == 1 then
+			maak(a[1], a[2], b[1], b[2])
+		end
+	end
+	-- Uiteinden: elk stukje dat aan één kant (of nergens) aan de lijn vastzit
+	for i, c in lijn do
+		if c then
+			local voor, na = lijn[i - 1], lijn[i + 1]
+			local binnen = nil -- richting vanaf c de lijn in
+			local losVoor = not (voor and math.abs(voor[1] - c[1]) + math.abs(voor[2] - c[2]) == 1)
+			local losNa = not (na and math.abs(na[1] - c[1]) + math.abs(na[2] - c[2]) == 1)
+			if losVoor ~= losNa then
+				local o = losVoor and na or voor
+				binnen = Vector3.new(o[1] - c[1], 0, o[2] - c[2])
+			end
+			if losVoor or losNa then
+				for _, d in Vervoer.RICHTINGEN do
+					local nx, nz = c[1] + d.X, c[2] + d.Z
+					local nk = key(nx, nz)
+					if not inLijn[nk] and isRailAt(s, nx, nz) and (not binnen or d ~= binnen) then
+						local nm = s.verbind[nk]
+						local rechtdoor = binnen ~= nil and d == -binnen
+						-- Los eindje van het oude spoor dat recht naar dit vakje doorloopt
+						local eindje = nm ~= nil and (nm == 0 or (Vervoer.Aantal(nm) == 1 and Vervoer.Heeft(nm, d.X, d.Z)))
+						if rechtdoor or eindje then
+							maak(c[1], c[2], nx, nz)
+						end
+					end
+				end
+			end
+		end
+	end
+	for _, c in veranderd do
+		redrawRoadsAround(s, c[1], c[2])
+	end
+end
 -- Net als een weg: slepen over vakjes. Over water wordt het een spoorbrug, over een weg een overweg.
 legSpoor = function(s: State, cells): (boolean, string)
 	local def = Config.ById.Rail
@@ -1466,6 +1570,7 @@ legSpoor = function(s: State, cells): (boolean, string)
 	local placed, overwegen, bruggen, spent = 0, 0, 0, 0
 	local why = nil
 	local recs, gedaan = {}, {}
+	local lijn = {} -- de vakjes waar nu spoor ligt, in de volgorde van slepen (false = onderbroken)
 	for i, cell in ipairs(cells) do
 		if i > 200 then
 			break
@@ -1485,10 +1590,13 @@ legSpoor = function(s: State, cells): (boolean, string)
 					zetOverweg(s, old, true)
 					table.insert(recs, { overweg = old })
 					table.insert(gedaan, { gx, gz })
+					nieuwSpoor(s, gx, gz)
+					table.insert(lijn, { gx, gz })
 					overwegen += 1
 				end
 			elseif old and (old.def.isRail or old.spoor) then
 				-- hier ligt al spoor
+				table.insert(lijn, { gx, gz })
 			else
 				local cost = Landschap.Kosten(def, gx, gz)
 				if s.coins < cost then
@@ -1502,16 +1610,20 @@ legSpoor = function(s: State, cells): (boolean, string)
 					if cost ~= def.cost then
 						bruggen += 1
 					end
+					nieuwSpoor(s, gx, gz)
 					table.insert(recs, addBuilding(s, def, gx, gz, true))
 					table.insert(gedaan, { gx, gz })
+					table.insert(lijn, { gx, gz })
 					placed += 1
 				else
 					why = why or reason
+					table.insert(lijn, false)
 				end
 			end
 		end
 	end
 	rememberRoads(s, recs)
+	verbindLijn(s, lijn)
 	if #gedaan == 0 then
 		return false, why or "Hier kan geen spoor"
 	end

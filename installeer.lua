@@ -3619,6 +3619,39 @@ local RICHTINGEN = { Vector3.new(1, 0, 0), Vector3.new(-1, 0, 0), Vector3.new(0,
 Vervoer.RICHTINGEN = RICHTINGEN
 
 -- Naar welke kanten loopt het spoor vanaf dit vakje verder?
+-- Welke kanten van een stuk spoor zijn verbonden? Een getal met een bit per kant
+-- (+X = 1, -X = 2, +Z = 4, -Z = 8). Zo worden twee sporen naast elkaar niet één groot net.
+-- nil = onbekend (oud opgeslagen spoor): dan telt elke buur met spoor.
+function Vervoer.Bit(dx: number, dz: number): number
+	if dx > 0 then
+		return 1
+	elseif dx < 0 then
+		return 2
+	elseif dz > 0 then
+		return 4
+	end
+	return 8
+end
+
+function Vervoer.Heeft(mask: number?, dx: number, dz: number): boolean
+	return mask == nil or bit32.band(mask, Vervoer.Bit(dx, dz)) ~= 0
+end
+
+function Vervoer.Aantal(mask: number?): number
+	local n = 0
+	for _, d in RICHTINGEN do
+		if mask and bit32.band(mask, Vervoer.Bit(d.X, d.Z)) ~= 0 then
+			n += 1
+		end
+	end
+	return n
+end
+
+-- Zijn de vakjes a en b (buren) met elkaar verbonden? maskA en maskB mogen nil zijn.
+function Vervoer.Verbonden(maskA: number?, maskB: number?, dx: number, dz: number): boolean
+	return Vervoer.Heeft(maskA, dx, dz) and Vervoer.Heeft(maskB, -dx, -dz)
+end
+
 function Vervoer.Buren(gx: number, gz: number, isRail): { Vector3 }
 	local lijst = {}
 	for _, d in RICHTINGEN do
@@ -7519,6 +7552,7 @@ type State = {
 	autos: { Model }, -- geparkeerde en geleende auto's van deze speler
 	noRoad: number, -- gebouwen zonder weg
 	roadUndo: { { any } }, -- laatst gebouwde stukken weg, om ongedaan te maken
+	verbind: { [string]: number }, -- per spoorvakje: welke kanten verbonden zijn (zie Vervoer.Bit)
 	wissel: { any }, -- stations die net spoor kregen of kwijtraakten (buren opnieuw rekenen)
 }
 
@@ -7648,6 +7682,14 @@ end
 local function isRailAt(s: State, x: number, z: number): boolean
 	local rec = s.occ[key(x, z)]
 	return rec ~= nil and (rec.def.isRail == true or rec.spoor == true)
+end
+
+-- Ligt er spoor op x, z dat ook echt verbonden is met het spoor op vx, vz (de buurman)?
+local function spoorVerbonden(s: State, vx: number, vz: number, x: number, z: number): boolean
+	if not isRailAt(s, x, z) then
+		return false
+	end
+	return Vervoer.Verbonden(s.verbind[key(vx, vz)], s.verbind[key(x, z)], x - vx, z - vz)
 end
 
 -- Aan welke kant ligt de meeste weg? Daar komt de voordeur (0 = -Z, 1 = +Z, 2 = -X, 3 = +X).
@@ -7831,17 +7873,21 @@ local function drawRoad(s: State, rec)
 	end
 	if rec.spoor then
 		-- Spoorwegovergang: rails in het asfalt, andreaskruis en slagbomen
+		model:SetAttribute("Verbind", s.verbind[key(rec.gx, rec.gz)])
 		Vervoer.TekenOverweg(model, rec.gx, rec.gz, function(x, z)
-			return isRailAt(s, x, z)
+			return spoorVerbonden(s, rec.gx, rec.gz, x, z)
 		end)
+	else
+		model:SetAttribute("Verbind", nil)
 	end
 	s.cur = prev
 end
 
 local function drawRail(s: State, rec)
 	rec.model:ClearAllChildren()
+	rec.model:SetAttribute("Verbind", s.verbind[key(rec.gx, rec.gz)])
 	Vervoer.TekenSpoor(rec.model, rec.gx, rec.gz, function(x, z)
-		return isRailAt(s, x, z)
+		return spoorVerbonden(s, rec.gx, rec.gz, x, z)
 	end)
 end
 
@@ -8268,7 +8314,7 @@ local function save(player: Player)
 	for _, rec in s.list do
 		-- f = richting van de voordeur, m = 1 als de speler die zelf heeft gekozen
 		-- s = 1: op deze weg ligt ook spoor (een overweg)
-		table.insert(buildingList, { id = rec.id, gx = rec.gx, gz = rec.gz, f = rec.facing, m = rec.fixed and 1 or 0, s = rec.spoor and 1 or nil })
+		table.insert(buildingList, { id = rec.id, gx = rec.gx, gz = rec.gz, f = rec.facing, m = rec.fixed and 1 or 0, s = rec.spoor and 1 or nil, v = (rec.def.isRail or rec.spoor) and s.verbind[key(rec.gx, rec.gz)] or nil })
 	end
 	local data = { coins = s.coins, parcels = parcelList, buildings = buildingList }
 	for _ = 1, 3 do
@@ -8346,6 +8392,7 @@ local function setup(player: Player)
 		noRoad = 0,
 		roadUndo = {},
 		wissel = {},
+		verbind = {},
 		autos = {},
 	}
 	states[player] = s
@@ -8434,6 +8481,9 @@ local function setup(player: Player)
 				end
 				def = Gebouwen.Voetafdruk(def, f)
 				if footprintOk(s, def, gx, gz) then
+					if isInt(b.v) and b.v >= 0 and b.v < 16 and (def.isRail or b.s == 1) then
+						s.verbind[key(gx, gz)] = b.v
+					end
 					local rec = addBuilding(s, def, gx, gz, true, f, fixed)
 					if b.s == 1 and def.isRoad then
 						zetOverweg(s, rec, true)
@@ -8442,6 +8492,20 @@ local function setup(player: Player)
 					-- Past niet meer (bijvoorbeeld omdat een gebouw groter is geworden): geld terug.
 					refund += def.cost
 				end
+			end
+		end
+		-- Spoor uit een oudere versie (zonder verbindingen): verbind met alle buren met spoor,
+		-- zoals het toen werkte.
+		for _, rec in s.list do
+			local k = key(rec.gx, rec.gz)
+			if (rec.def.isRail or rec.spoor) and s.verbind[k] == nil then
+				local mask = 0
+				for _, d in Vervoer.RICHTINGEN do
+					if isRailAt(s, rec.gx + d.X, rec.gz + d.Z) then
+						mask = bit32.bor(mask, Vervoer.Bit(d.X, d.Z))
+					end
+				end
+				s.verbind[k] = mask
 			end
 		end
 		if refund > 0 then
@@ -8530,15 +8594,19 @@ placeFn.OnServerInvoke = function(player, id, worldPos, facing)
 	if not fits then
 		return false, why
 	end
-	if not Config.HasRoad(def, gx, gz, function(x, z)
+	local heeftWeg = Config.HasRoad(def, gx, gz, function(x, z)
 		return isRoadAt(s, x, z)
-	end) then
-		return false, "Bouw eerst een weg ernaast"
-	end
+	end)
 	if def.needsRail and not Vervoer.HasRail(def, gx, gz, function(x, z)
 		return isRailAt(s, x, z)
 	end) then
+		if not heeftWeg then
+			return false, "Een station heeft spoor aan de ene kant en een weg aan de andere kant nodig"
+		end
 		return false, "Leg eerst spoor ernaast (het perron komt aan de spoorkant)"
+	end
+	if not heeftWeg then
+		return false, "Bouw eerst een weg ernaast"
 	end
 	s.coins -= cost
 	local rec = addBuilding(s, def, gx, gz, nil, facing, fixed)
@@ -8775,6 +8843,75 @@ roadsFn.OnServerInvoke = function(player, cells, roadId)
 end
 
 -- Spoor leggen ------------------------------------------------------------------------------
+
+-- Verbindt de gesleepte vakjes met elkaar (in de volgorde van slepen) en de uiteinden met het
+-- spoor dat er al lag: rechtdoor, of een los eindje dat precies naar dit vakje wijst.
+-- Een spoor dat ernaast ligt (parallel) wordt dus niet verbonden.
+-- Nieuw stuk spoor: nog nergens mee verbonden (ook oude verbindingen van buren naar hier vergeten)
+local function nieuwSpoor(s: State, gx: number, gz: number)
+	s.verbind[key(gx, gz)] = 0
+	for _, d in Vervoer.RICHTINGEN do
+		local nk = key(gx + d.X, gz + d.Z)
+		local nm = s.verbind[nk]
+		if nm then
+			s.verbind[nk] = bit32.band(nm, bit32.bnot(Vervoer.Bit(-d.X, -d.Z)))
+		end
+	end
+end
+
+local function verbindLijn(s: State, lijn)
+	local veranderd = {}
+	local function maak(ax: number, az: number, bx: number, bz: number)
+		local ka, kb = key(ax, az), key(bx, bz)
+		s.verbind[ka] = bit32.bor(s.verbind[ka] or 0, Vervoer.Bit(bx - ax, bz - az))
+		s.verbind[kb] = bit32.bor(s.verbind[kb] or 0, Vervoer.Bit(ax - bx, az - bz))
+		veranderd[ka] = { ax, az }
+		veranderd[kb] = { bx, bz }
+	end
+	local inLijn = {}
+	for _, c in lijn do
+		if c then
+			inLijn[key(c[1], c[2])] = true
+		end
+	end
+	for i = 2, #lijn do
+		local a, b = lijn[i - 1], lijn[i]
+		if a and b and math.abs(a[1] - b[1]) + math.abs(a[2] - b[2]) == 1 then
+			maak(a[1], a[2], b[1], b[2])
+		end
+	end
+	-- Uiteinden: elk stukje dat aan één kant (of nergens) aan de lijn vastzit
+	for i, c in lijn do
+		if c then
+			local voor, na = lijn[i - 1], lijn[i + 1]
+			local binnen = nil -- richting vanaf c de lijn in
+			local losVoor = not (voor and math.abs(voor[1] - c[1]) + math.abs(voor[2] - c[2]) == 1)
+			local losNa = not (na and math.abs(na[1] - c[1]) + math.abs(na[2] - c[2]) == 1)
+			if losVoor ~= losNa then
+				local o = losVoor and na or voor
+				binnen = Vector3.new(o[1] - c[1], 0, o[2] - c[2])
+			end
+			if losVoor or losNa then
+				for _, d in Vervoer.RICHTINGEN do
+					local nx, nz = c[1] + d.X, c[2] + d.Z
+					local nk = key(nx, nz)
+					if not inLijn[nk] and isRailAt(s, nx, nz) and (not binnen or d ~= binnen) then
+						local nm = s.verbind[nk]
+						local rechtdoor = binnen ~= nil and d == -binnen
+						-- Los eindje van het oude spoor dat recht naar dit vakje doorloopt
+						local eindje = nm ~= nil and (nm == 0 or (Vervoer.Aantal(nm) == 1 and Vervoer.Heeft(nm, d.X, d.Z)))
+						if rechtdoor or eindje then
+							maak(c[1], c[2], nx, nz)
+						end
+					end
+				end
+			end
+		end
+	end
+	for _, c in veranderd do
+		redrawRoadsAround(s, c[1], c[2])
+	end
+end
 -- Net als een weg: slepen over vakjes. Over water wordt het een spoorbrug, over een weg een overweg.
 legSpoor = function(s: State, cells): (boolean, string)
 	local def = Config.ById.Rail
@@ -8784,6 +8921,7 @@ legSpoor = function(s: State, cells): (boolean, string)
 	local placed, overwegen, bruggen, spent = 0, 0, 0, 0
 	local why = nil
 	local recs, gedaan = {}, {}
+	local lijn = {} -- de vakjes waar nu spoor ligt, in de volgorde van slepen (false = onderbroken)
 	for i, cell in ipairs(cells) do
 		if i > 200 then
 			break
@@ -8803,10 +8941,13 @@ legSpoor = function(s: State, cells): (boolean, string)
 					zetOverweg(s, old, true)
 					table.insert(recs, { overweg = old })
 					table.insert(gedaan, { gx, gz })
+					nieuwSpoor(s, gx, gz)
+					table.insert(lijn, { gx, gz })
 					overwegen += 1
 				end
 			elseif old and (old.def.isRail or old.spoor) then
 				-- hier ligt al spoor
+				table.insert(lijn, { gx, gz })
 			else
 				local cost = Landschap.Kosten(def, gx, gz)
 				if s.coins < cost then
@@ -8820,16 +8961,20 @@ legSpoor = function(s: State, cells): (boolean, string)
 					if cost ~= def.cost then
 						bruggen += 1
 					end
+					nieuwSpoor(s, gx, gz)
 					table.insert(recs, addBuilding(s, def, gx, gz, true))
 					table.insert(gedaan, { gx, gz })
+					table.insert(lijn, { gx, gz })
 					placed += 1
 				else
 					why = why or reason
+					table.insert(lijn, false)
 				end
 			end
 		end
 	end
 	rememberRoads(s, recs)
+	verbindLijn(s, lijn)
 	if #gedaan == 0 then
 		return false, why or "Hier kan geen spoor"
 	end
@@ -9828,10 +9973,11 @@ local function updatePreview(def, gx: number, gz: number)
 	local mult, found = Config.NeighborEffects(def, gx, gz, lookup)
 	local lines = {}
 	local shown = 0
-	if not def.isRoad and not def.isRail and not Config.HasRoad(def, gx, gz, isRoadCell) then
+	local geenWeg = not def.isRoad and not def.isRail and not Config.HasRoad(def, gx, gz, isRoadCell)
+	if def.needsRail and not Vervoer.HasRail(def, gx, gz, isRailCell) then
+		table.insert(lines, geenWeg and "🚧 Geen spoor en geen weg ernaast! Spoor aan de ene kant, weg aan de andere" or "🚧 Geen spoor ernaast! Het perron komt aan de spoorkant")
+	elseif geenWeg then
 		table.insert(lines, "🚧 Geen weg ernaast!")
-	elseif def.needsRail and not Vervoer.HasRail(def, gx, gz, isRailCell) then
-		table.insert(lines, "🚧 Geen spoor ernaast! Het perron komt aan de spoorkant")
 	end
 	local range, rangeName = Config.ServiceRange(def)
 	if range > 0 then
@@ -10250,7 +10396,8 @@ local function nieuweAuto()
 			end
 		end
 		local midden = Vector3.new((c.X + 0.5) * CS, WEGHOOGTE, (c.Z + 0.5) * CS)
-		local bezet = false
+		-- Niet op een overweg beginnen waar net een trein aankomt
+		local bezet = Vervoer.Dicht[c.X .. "," .. c.Z] == true
 		for _, b in autos do
 			if b.cf and (b.cf.Position - midden).Magnitude < 7 then
 				bezet = true
@@ -10345,7 +10492,8 @@ RunService.Heartbeat:Connect(function(dt)
 			end
 		end
 		-- Overweg dicht (er komt een trein) of een bus vlak voor ons? Dan wachten.
-		if not wacht and not a.weg then
+		-- (Ook een auto die aan het verdwijnen is: die rijdt anders nog net de overweg op.)
+		if not wacht then
 			wacht = Vervoer.MoetWachten(a.cell, a.uit, a.t, a.cf)
 		end
 		if (not a.weg or a.zicht > 0) and not wacht then
@@ -10989,7 +11137,7 @@ end
 
 -- De stad lezen ---------------------------------------------------------------------------
 local function lees(stad: Instance)
-	local d = { rails = {}, wegen = {}, wegModel = {}, overwegen = {}, stations = {}, haltes = {}, depots = {} }
+	local d = { rails = {}, verbind = {}, wegen = {}, wegModel = {}, overwegen = {}, stations = {}, haltes = {}, depots = {} }
 	local railSleutels, wegSleutels = {}, {}
 	for _, m in stad:GetChildren() do
 		local def = Config.ById[m:GetAttribute("BuildingId") or ""]
@@ -10997,17 +11145,20 @@ local function lees(stad: Instance)
 		if def and gx and gz then
 			local key = k(gx, gz)
 			local f = m:GetAttribute("Richting") or 0
+			local mask = m:GetAttribute("Verbind")
 			if def.isRail then
 				d.rails[key] = true
-				table.insert(railSleutels, key)
+				d.verbind[key] = mask
+				table.insert(railSleutels, key .. ":" .. tostring(mask))
 			elseif def.isRoad then
 				d.wegen[key] = true
 				d.wegModel[key] = m
 				table.insert(wegSleutels, key)
 				if m:GetAttribute("Spoor") then
 					d.rails[key] = true
+					d.verbind[key] = mask
 					d.overwegen[key] = m
-					table.insert(railSleutels, "o" .. key)
+					table.insert(railSleutels, "o" .. key .. ":" .. tostring(mask))
 				end
 			elseif def.arch == "Station" then
 				table.insert(d.stations, { def = Gebouwen.Voetafdruk(def, f), gx = gx, gz = gz })
@@ -11028,8 +11179,10 @@ end
 
 local function railBuren(d, c: Vector3): { Vector3 }
 	local lijst = {}
+	local mc = d.verbind[kv(c)]
 	for _, dir in DIRS do
-		if d.rails[kv(c + dir)] then
+		local n = kv(c + dir)
+		if d.rails[n] and Vervoer.Verbonden(mc, d.verbind[n], dir.X, dir.Z) then
 			table.insert(lijst, dir)
 		end
 	end
@@ -11079,42 +11232,41 @@ local function stationVakjes(d): { [string]: boolean }
 	return stops
 end
 
--- Loop vanaf start in richting dir over het spoor, liefst rechtdoor. Stopt bij een doodlopend eind,
--- bij een stuk dat al bezocht is, of als we weer bij start uitkomen (dan is het een rondje).
-local function loop(d, start: Vector3, dir: Vector3, bezocht): ({ Vector3 }, boolean)
+-- Rijd vanaf cur verder in richting `richting` over het spoor. Bij een wissel kiest de trein
+-- steeds een andere tak, zodat hij na een paar ritjes overal is geweest (ook op zijtakken).
+-- Geeft de vakjes na cur terug, en of het spoor daarna nog verder gaat (false = stootblok).
+local wisselTeller: { [string]: number } = {}
+local function rijVerder(d, cur: Vector3, richting: Vector3, max: number): ({ Vector3 }, boolean)
 	local lijst = {}
-	local cur, richting = start + dir, dir
-	while #lijst < 3000 do
-		if cur == start then
-			return lijst, true
-		end
-		local key = kv(cur)
-		if not d.rails[key] or bezocht[key] then
-			break
-		end
-		bezocht[key] = true
-		table.insert(lijst, cur)
-		local volgende = nil
-		local function goed(dd: Vector3): boolean
-			local v = cur + dd
-			return d.rails[kv(v)] == true and (v == start or not bezocht[kv(v)])
-		end
-		if goed(richting) then
-			volgende = richting
-		else
-			for _, dd in DIRS do
-				if dd ~= -richting and goed(dd) then
-					volgende = dd
-					break
-				end
+	while #lijst < max do
+		local opties = {}
+		for _, dd in railBuren(d, cur) do
+			if dd ~= -richting then
+				table.insert(opties, dd)
 			end
 		end
-		if not volgende then
-			break
+		if #opties == 0 then
+			return lijst, false
 		end
-		cur, richting = cur + volgende, volgende
+		local keuze = opties[1]
+		if #opties > 1 then
+			-- rechtdoor eerst, dan de rest
+			table.sort(opties, function(p, q)
+				local rp, rq = p == richting and 0 or 1, q == richting and 0 or 1
+				if rp ~= rq then
+					return rp < rq
+				end
+				return p.X * 3 + p.Z < q.X * 3 + q.Z
+			end)
+			local wk = kv(cur) .. "/" .. kv(richting)
+			local n = wisselTeller[wk] or 0
+			wisselTeller[wk] = n + 1
+			keuze = opties[n % #opties + 1]
+		end
+		cur, richting = cur + keuze, keuze
+		table.insert(lijst, cur)
 	end
-	return lijst, false
+	return lijst, true
 end
 
 -- Maakt van een rij vakjes een pad van punten (door het midden van elk vakje, met bochtjes)
@@ -11187,16 +11339,80 @@ local function puntOp(pad, s: number): Vector3
 	return pts[lo]:Lerp(pts[lo + 1], (s - cum[lo]) / seg)
 end
 
--- Alle treinroutes van een stad: per stuk spoor met een station één route
-local function treinRoutes(d)
+local RIT = 40 -- zoveel vakjes vooruit plant de trein zijn rit
+
+-- Maak een pad van een rij vakjes, met de stations en overwegen erop
+local function vulPad(d, cellen: { Vector3 }, verder: boolean)
 	local stops = stationVakjes(d)
-	local routes = {}
-	local gedekt = {}
+	local pad = maakPad(cellen, false)
+	pad.verder = verder
+	pad.stops, pad.overwegen = {}, {}
+	for i, c in cellen do
+		local ck = kv(c)
+		if stops[ck] and pad.celS[i] then
+			table.insert(pad.stops, pad.celS[i])
+		end
+		if d.overwegen[ck] and pad.celS[i] then
+			table.insert(pad.overwegen, { key = ck, s = pad.celS[i] })
+		end
+	end
+	-- Een station ligt langs een paar vakjes: de trein stopt één keer, in het midden
+	table.sort(pad.stops)
+	local samen = {}
+	for _, st in pad.stops do
+		local laatste = samen[#samen]
+		if laatste and st - laatste.tot <= WAGON + 0.5 then
+			laatste.tot = st
+		else
+			table.insert(samen, { van = st, tot = st })
+		end
+	end
+	pad.stops = {}
+	for _, g in samen do
+		table.insert(pad.stops, (g.van + g.tot) / 2)
+	end
+	return pad
+end
+
+-- Een rit vanaf vakje start in richting dir
+local function ritVanaf(d, start: Vector3, dir: Vector3)
+	local cellen = { start, start + dir }
+	local verder, door = rijVerder(d, start + dir, dir, RIT)
+	for _, c in verder do
+		table.insert(cellen, c)
+	end
+	return cellen, door
+end
+
+-- Stukken spoor die echt met elkaar verbonden zijn
+local function netVan(d, start: Vector3): { [string]: boolean }
+	local net, rij = { [kv(start)] = true }, { start }
+	while #rij > 0 do
+		local c = table.remove(rij)
+		for _, dir in railBuren(d, c) do
+			local n = c + dir
+			if not net[kv(n)] then
+				net[kv(n)] = true
+				table.insert(rij, n)
+			end
+		end
+	end
+	return net
+end
+
+local function celVan(p: Vector3): Vector3
+	return Vector3.new(math.floor(p.X / CS), 0, math.floor(p.Z / CS))
+end
+
+-- Eén trein per stuk spoor met een station (hoogstens 3). Geeft { start, dir, oud } terug.
+local function treinRoutes(d, oud)
+	local stops = stationVakjes(d)
 	local stopLijst = {}
 	for key in stops do
 		table.insert(stopLijst, key)
 	end
 	table.sort(stopLijst)
+	local routes, gedekt, gebruikt = {}, {}, {}
 	for _, key in stopLijst do
 		if #routes >= 3 then
 			break
@@ -11204,66 +11420,37 @@ local function treinRoutes(d)
 		if not gedekt[key] then
 			local x, z = string.match(key, "^(-?%d+),(-?%d+)$")
 			local start = Vector3.new(tonumber(x), 0, tonumber(z))
-			local buren = railBuren(d, start)
+			local net = netVan(d, start)
+			for k2 in net do
+				gedekt[k2] = true
+			end
+			-- Reed hier al een trein? Dan rijdt die verder waar hij was.
+			local vorige = nil
+			for _, tr in oud do
+				if not gebruikt[tr] and tr.achter and net[kv(celVan(tr.achter))] then
+					vorige = tr
+					gebruikt[tr] = true
+					break
+				end
+			end
+			local van = vorige and celVan(vorige.achter) or start
+			local buren = railBuren(d, van)
 			if #buren > 0 then
-				local bezocht = { [key] = true }
-				local A, rond = loop(d, start, buren[1], bezocht)
-				local cellen = {}
-				if rond then
-					table.insert(cellen, start)
-					for _, c in A do
-						table.insert(cellen, c)
+				-- De kant op met het langste stuk spoor (of de kant op waar de trein al reed)
+				local best, bestL, bestDoor = nil, -1, false
+				for _, dir in buren do
+					local cellen, door = ritVanaf(d, van, dir)
+					local score = #cellen + (door and 100 or 0)
+					if vorige and vorige.richting and dir:Dot(vorige.richting) > 0.5 then
+						score += 1000
 					end
-				else
-					-- ook de andere kant op (liefst rechtdoor tegenover de eerste richting)
-					local B = {}
-					local ander = nil
-					for _, dir in buren do
-						if dir == -buren[1] then
-							ander = dir
-						end
-					end
-					ander = ander or buren[2]
-					if ander then
-						B = loop(d, start, ander, bezocht)
-					end
-					for i = #B, 1, -1 do
-						table.insert(cellen, B[i])
-					end
-					table.insert(cellen, start)
-					for _, c in A do
-						table.insert(cellen, c)
+					if score > bestL then
+						best, bestL, bestDoor = cellen, score, door
 					end
 				end
-				if #cellen >= 2 then
-					local pad = maakPad(cellen, rond)
-					pad.stops, pad.overwegen = {}, {}
-					for i, c in cellen do
-						local ck = kv(c)
-						gedekt[ck] = true
-						if stops[ck] and pad.celS[i] then
-							table.insert(pad.stops, pad.celS[i])
-						end
-						if d.overwegen[ck] and pad.celS[i] then
-							table.insert(pad.overwegen, { key = ck, s = pad.celS[i] })
-						end
-					end
-					-- Een station ligt langs een paar vakjes: de trein stopt één keer, in het midden
-					table.sort(pad.stops)
-					local samen = {}
-					for _, s in pad.stops do
-						local laatste = samen[#samen]
-						if laatste and s - laatste.tot <= WAGON + 0.5 then
-							laatste.tot = s
-						else
-							table.insert(samen, { van = s, tot = s })
-						end
-					end
-					pad.stops = {}
-					for _, g in samen do
-						table.insert(pad.stops, (g.van + g.tot) / 2)
-					end
-					table.insert(routes, pad)
+				local pad = vulPad(d, best, bestDoor)
+				if pad.L >= 12 then
+					table.insert(routes, { pad = pad, oud = vorige })
 				end
 			end
 		end
@@ -11273,39 +11460,18 @@ end
 
 local function nieuweTrein(pad, oud)
 	local n = math.clamp(math.floor(pad.L / 16), 1, 3)
-	if pad.ring then
-		n = math.min(n, math.floor((pad.L - 8) / WAGON))
-	end
-	if n < 1 or (not pad.ring and pad.L < 12) then
+	local span = n * WAGON
+	if pad.L < span then
 		return nil
 	end
-	local span = n * WAGON
 	local tr = { pad = pad, n = n, span = span, dir = 1, v = 0, wacht = 2, wagons = {}, zicht = 0 }
-	local c = pad.stops[1] or pad.L / 2
-	-- Stond er al een trein? Dan gaat hij verder waar hij was (als dat stuk spoor er nog is).
-	if oud and oud.plek then
-		local best, bestS = 5, nil
-		for i, p in pad.pts do
-			local afst = (Vector3.new(p.X, 0, p.Z) - Vector3.new(oud.plek.X, 0, oud.plek.Z)).Magnitude
-			if afst < best then
-				best, bestS = afst, pad.cum[i]
-			end
-		end
-		if bestS then
-			c = bestS
-			tr.zicht = 1
-			tr.wacht = 0.5
-			if oud.richting then
-				local voor = puntOp(pad, bestS + 1) - puntOp(pad, bestS - 1)
-				if voor:Dot(oud.richting) < 0 and not pad.ring then
-					tr.dir = -1
-				end
-			end
-		end
-	end
-	tr.sBack = c - span / 2
-	if not pad.ring then
-		tr.sBack = math.clamp(tr.sBack, 0, pad.L - span)
+	if oud then
+		tr.sBack = 0
+		tr.zicht = 1
+		tr.wacht = 0.5
+	else
+		local c = pad.stops[1] or span / 2
+		tr.sBack = math.clamp(c - span / 2, 0, pad.L - span)
 	end
 	for i = 1, n do
 		local soort = (i == 1 or i == n) and "loc" or "wagon"
@@ -11316,13 +11482,74 @@ local function nieuweTrein(pad, oud)
 	return tr
 end
 
+-- Een nieuw stuk rit plannen. omkeren = true: de trein staat bij een stootblok en rijdt terug.
+local function nieuweRit(d, tr, omkeren: boolean)
+	local pad = tr.pad
+	local cellen, celS = pad.cellen, pad.celS
+	local n = #cellen
+	-- Vakje j: het laatste vakje waarvan het midden van het vakje erna nog achter de trein ligt
+	local j = 1
+	for i = 1, n - 1 do
+		if celS[i + 1] and celS[i + 1] <= tr.sBack - 0.1 then
+			j = i
+		end
+	end
+	local nieuw = {}
+	local verder, door
+	local ref -- afstand op het oude pad van het midden van vakje j+1
+	if omkeren then
+		for i = n, j, -1 do
+			table.insert(nieuw, cellen[i])
+		end
+		local richting = j < n and (cellen[j] - cellen[j + 1]) or Vector3.new(1, 0, 0)
+		verder, door = rijVerder(d, cellen[j], richting, RIT)
+	else
+		for i = j, n do
+			table.insert(nieuw, cellen[i])
+		end
+		local richting = n > 1 and (cellen[n] - cellen[n - 1]) or Vector3.new(1, 0, 0)
+		verder, door = rijVerder(d, cellen[n], richting, RIT)
+	end
+	for _, c in verder do
+		table.insert(nieuw, c)
+	end
+	local nieuwPad = vulPad(d, nieuw, door)
+	if j < n and celS[j + 1] then
+		ref = celS[j + 1]
+		local refNieuw = omkeren and nieuwPad.celS[n - j] or nieuwPad.celS[2]
+		if omkeren then
+			-- afstand s op het oude pad hoort bij refNieuw + (ref - s) op het nieuwe
+			tr.sBack = refNieuw + (ref - (tr.sBack + tr.span))
+		else
+			tr.sBack = refNieuw + (tr.sBack - ref)
+		end
+	elseif omkeren then
+		tr.sBack = math.max(0, pad.L - (tr.sBack + tr.span))
+	end
+	tr.sBack = math.clamp(tr.sBack, 0, math.max(0, nieuwPad.L - tr.span))
+	tr.pad = nieuwPad
+	if omkeren then
+		-- De voorste loc wordt de achterste: de lijst met wagons andersom
+		local w = tr.wagons
+		for i = 1, #w // 2 do
+			w[i], w[#w + 1 - i] = w[#w + 1 - i], w[i]
+		end
+		for i, wagon in w do
+			wagon.achteruit = #w > 1 and i == 1
+		end
+	end
+end
+
 local function treinWeg(tr)
 	for _, w in tr.wagons do
 		sloop(w)
 	end
 end
 
-local function treinStap(tr, dt: number)
+local function treinStap(tr, dt: number, d)
+	if d and tr.pad.verder and tr.sBack + tr.span >= tr.pad.L - 5 * CS then
+		nieuweRit(d, tr, false) -- het spoor gaat nog verder: alvast de volgende stukken plannen
+	end
 	local pad, span = tr.pad, tr.span
 	tr.zicht = math.min(1, tr.zicht + dt * 1.5)
 	if tr.wacht > 0 then
@@ -11347,7 +11574,7 @@ local function treinStap(tr, dt: number)
 				end
 			end
 			local de = ((tr.dir > 0 and hi or lo) - c) * tr.dir
-			if de <= afstand then
+			if not pad.verder and de <= afstand then
 				afstand, eind = math.max(0, de), true
 			end
 		end
@@ -11386,7 +11613,12 @@ local function treinStap(tr, dt: number)
 					end
 				end
 				tr.wacht = bijStation and 3.5 or 1.5
-				tr.dir = -tr.dir
+				if d then
+					nieuweRit(d, tr, true) -- terug, en bij een wissel misschien een andere tak op
+					pad = tr.pad
+				else
+					tr.dir = -tr.dir
+				end
 			end
 		end
 	end
@@ -11409,6 +11641,7 @@ local function treinStap(tr, dt: number)
 		laatste = mid
 	end
 	tr.plek = laatste and puntOp(pad, tr.sBack + span / 2) or nil
+	tr.achter = puntOp(pad, tr.sBack + (tr.dir > 0 and 0 or span))
 	tr.richting = (puntOp(pad, tr.sBack + span / 2 + 1) - puntOp(pad, tr.sBack + span / 2 - 1)) * tr.dir
 end
 
@@ -11768,8 +12001,8 @@ local function herlees(stad)
 		stad.railSig = d.railSig
 		local oud = stad.treinen
 		stad.treinen = {}
-		for i, pad in treinRoutes(d) do
-			local tr = nieuweTrein(pad, oud[i])
+		for _, r in treinRoutes(d, oud) do
+			local tr = nieuweTrein(r.pad, r.oud)
 			if tr then
 				table.insert(stad.treinen, tr)
 			end
@@ -11850,7 +12083,7 @@ RunService.Heartbeat:Connect(function(dt)
 			end
 		end
 		for _, tr in stad.treinen do
-			treinStap(tr, dt)
+			treinStap(tr, dt, stad.data)
 			for _, o in tr.pad.overwegen do
 				if overwegDicht(tr, o.s) then
 					Vervoer.Dicht[o.key] = true

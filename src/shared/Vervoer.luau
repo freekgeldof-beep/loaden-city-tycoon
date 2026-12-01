@@ -252,6 +252,39 @@ local RICHTINGEN = { Vector3.new(1, 0, 0), Vector3.new(-1, 0, 0), Vector3.new(0,
 Vervoer.RICHTINGEN = RICHTINGEN
 
 -- Naar welke kanten loopt het spoor vanaf dit vakje verder?
+-- Welke kanten van een stuk spoor zijn verbonden? Een getal met een bit per kant
+-- (+X = 1, -X = 2, +Z = 4, -Z = 8). Zo worden twee sporen naast elkaar niet één groot net.
+-- nil = onbekend (oud opgeslagen spoor): dan telt elke buur met spoor.
+function Vervoer.Bit(dx: number, dz: number): number
+	if dx > 0 then
+		return 1
+	elseif dx < 0 then
+		return 2
+	elseif dz > 0 then
+		return 4
+	end
+	return 8
+end
+
+function Vervoer.Heeft(mask: number?, dx: number, dz: number): boolean
+	return mask == nil or bit32.band(mask, Vervoer.Bit(dx, dz)) ~= 0
+end
+
+function Vervoer.Aantal(mask: number?): number
+	local n = 0
+	for _, d in RICHTINGEN do
+		if mask and bit32.band(mask, Vervoer.Bit(d.X, d.Z)) ~= 0 then
+			n += 1
+		end
+	end
+	return n
+end
+
+-- Zijn de vakjes a en b (buren) met elkaar verbonden? maskA en maskB mogen nil zijn.
+function Vervoer.Verbonden(maskA: number?, maskB: number?, dx: number, dz: number): boolean
+	return Vervoer.Heeft(maskA, dx, dz) and Vervoer.Heeft(maskB, -dx, -dz)
+end
+
 function Vervoer.Buren(gx: number, gz: number, isRail): { Vector3 }
 	local lijst = {}
 	for _, d in RICHTINGEN do

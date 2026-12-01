@@ -752,10 +752,11 @@ local function updatePreview(def, gx: number, gz: number)
 	local mult, found = Config.NeighborEffects(def, gx, gz, lookup)
 	local lines = {}
 	local shown = 0
-	if not def.isRoad and not def.isRail and not Config.HasRoad(def, gx, gz, isRoadCell) then
+	local geenWeg = not def.isRoad and not def.isRail and not Config.HasRoad(def, gx, gz, isRoadCell)
+	if def.needsRail and not Vervoer.HasRail(def, gx, gz, isRailCell) then
+		table.insert(lines, geenWeg and "🚧 Geen spoor en geen weg ernaast! Spoor aan de ene kant, weg aan de andere" or "🚧 Geen spoor ernaast! Het perron komt aan de spoorkant")
+	elseif geenWeg then
 		table.insert(lines, "🚧 Geen weg ernaast!")
-	elseif def.needsRail and not Vervoer.HasRail(def, gx, gz, isRailCell) then
-		table.insert(lines, "🚧 Geen spoor ernaast! Het perron komt aan de spoorkant")
 	end
 	local range, rangeName = Config.ServiceRange(def)
 	if range > 0 then

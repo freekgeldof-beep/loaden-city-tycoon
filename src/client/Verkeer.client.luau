@@ -182,7 +182,8 @@ local function nieuweAuto()
 			end
 		end
 		local midden = Vector3.new((c.X + 0.5) * CS, WEGHOOGTE, (c.Z + 0.5) * CS)
-		local bezet = false
+		-- Niet op een overweg beginnen waar net een trein aankomt
+		local bezet = Vervoer.Dicht[c.X .. "," .. c.Z] == true
 		for _, b in autos do
 			if b.cf and (b.cf.Position - midden).Magnitude < 7 then
 				bezet = true
@@ -277,7 +278,8 @@ RunService.Heartbeat:Connect(function(dt)
 			end
 		end
 		-- Overweg dicht (er komt een trein) of een bus vlak voor ons? Dan wachten.
-		if not wacht and not a.weg then
+		-- (Ook een auto die aan het verdwijnen is: die rijdt anders nog net de overweg op.)
+		if not wacht then
 			wacht = Vervoer.MoetWachten(a.cell, a.uit, a.t, a.cf)
 		end
 		if (not a.weg or a.zicht > 0) and not wacht then
