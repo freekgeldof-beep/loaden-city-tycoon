@@ -168,7 +168,10 @@ function Kamer:schil(muurKleur: Color3, vloerKleur: Color3, vloerMat: Enum.Mater
 	self:b(I, "Kozijn", 0.3, DH, 0.6, -DB / 2 - 0.15, 0, -D / 2 - 0.1, kozijn)
 	self:b(I, "Kozijn", 0.3, DH, 0.6, DB / 2 + 0.15, 0, -D / 2 - 0.1, kozijn)
 	self:b(I, "Kozijn", DB + 0.6, 0.3, 0.6, 0, DH, -D / 2 - 0.1, kozijn)
-	local buiten = self:b(I, "Buiten", DB, DH, 0.1, 0, 0, -D / 2 - 0.45, rgb(255, 250, 225), M.Neon, true)
+	-- het daglicht botst niet: je loopt de deuropening in en dan sta je buiten
+	local buiten = self:b(I, "Buiten", DB, DH, 0.1, 0, 0, -D / 2 - 0.45, rgb(255, 250, 225), M.Neon, false)
+	local stop = self:b(I, "BuitenStop", DB + 0.6, DH, 0.3, 0, 0, -D / 2 - 1.8, rgb(255, 250, 225), nil, true)
+	stop.Transparency = 1
 	self.uitgangPart = buiten
 	-- de deur staat open tegen de muur
 	self:b(CFrame.new(-DB / 2 - 0.1, 0, -D / 2 + 0.95) * CFrame.Angles(0, math.pi / 2, 0), "Deur", 1.7, 3.5, 0.2, 0, 0, 0, o.deur or HOUT, M.Wood, false)

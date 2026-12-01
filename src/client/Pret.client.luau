@@ -8,6 +8,7 @@ local UserInputService = game:GetService("UserInputService")
 local TweenService = game:GetService("TweenService")
 local CollectionService = game:GetService("CollectionService")
 local Debris = game:GetService("Debris")
+local ContextActionService = game:GetService("ContextActionService")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Config = require(Shared:WaitForChild("Config"))
@@ -47,6 +48,8 @@ local gui = Instance.new("ScreenGui")
 gui.Name = "PretUI"
 gui.ResetOnSpawn = false
 gui.DisplayOrder = 5
+-- Sibling: kinderen tekenen altijd boven hun ouder (anders was het Visboek leeg)
+gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 gui.Parent = player:WaitForChild("PlayerGui")
 
 local function hoek(g: GuiObject, r: number, rand: boolean?)
@@ -119,7 +122,8 @@ local paneel = Instance.new("Frame")
 paneel.Name = "PretPaneel"
 paneel.BackgroundColor3 = Color3.fromRGB(120, 200, 255)
 paneel.Size = UDim2.fromOffset(190, 84)
-paneel.Position = UDim2.fromOffset(12, 162)
+-- Bovenaan, rechts van het muntenpaneel en de geluidsknop: links staat het chatvenster van Roblox
+paneel.Position = UDim2.fromOffset(420, 12)
 paneel.Parent = gui
 hoek(paneel, 12)
 local emmerLabel = tekst(paneel, "", 15)
@@ -442,6 +446,22 @@ local dobberPos = Vector3.zero
 local lijn: Beam? = nil
 local uitroep: BillboardGui? = nil
 local ingedrukt = false
+-- Tijdens het vangspel: spatie (en A op de controller) houdt de vis vast in plaats van te springen
+local function vangToets(_, st: Enum.UserInputState)
+	if st == Enum.UserInputState.Begin then
+		ingedrukt = true
+	elseif st == Enum.UserInputState.End or st == Enum.UserInputState.Cancel then
+		ingedrukt = false
+	end
+	return Enum.ContextActionResult.Sink
+end
+local function blokSprong(aan: boolean)
+	if aan then
+		ContextActionService:BindActionAtPriority("VangspelHouden", vangToets, false, Enum.ContextActionPriority.High.Value + 100, Enum.KeyCode.Space, Enum.KeyCode.ButtonA)
+	else
+		ContextActionService:UnbindAction("VangspelHouden")
+	end
+end
 local actieveHengel: Tool? = nil
 
 local lijnMap = Instance.new("Folder")
@@ -462,6 +482,7 @@ local function opruimen()
 		uitroep = nil
 	end
 	spel.Visible = false
+	blokSprong(false)
 end
 
 local function stop(tekstje: string?, goed: boolean?)
@@ -618,6 +639,7 @@ end
 local function speelVangspel(moeite: number, goud: boolean): boolean
 	staat = "spel"
 	spel.Visible = true
+	blokSprong(true)
 	spelUitleg.Text = UserInputService.TouchEnabled and "Houd je vinger op het scherm!" or "Houd de muis of spatie ingedrukt!"
 	local vakH = (goud and 0.34 or 0.27) * (1 - (moeite - 1) * 0.07)
 	vak.Size = UDim2.new(1, -8, vakH, 0)
@@ -684,6 +706,7 @@ local function speelVangspel(moeite: number, goud: boolean): boolean
 		end
 	end
 	spel.Visible = false
+	blokSprong(false)
 	return klaar == true
 end
 

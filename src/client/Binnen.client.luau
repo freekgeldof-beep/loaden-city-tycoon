@@ -753,7 +753,7 @@ RunService.Heartbeat:Connect(function(dt)
 		local u = binnen.info.uitgang
 		local rel = u:PointToObjectSpace(pos)
 		local naarBuitenToe = beweeg:Dot(u.LookVector)
-		if (math.abs(rel.X) < 1.4 and rel.Z > -0.5 and rel.Z < 1.3 and naarBuitenToe > 0.4) or pos.Y < HOOGTE - 25 then
+		if (math.abs(rel.X) < 1.4 and rel.Z > -1.8 and rel.Z < 1.0 and naarBuitenToe > 0.3) or pos.Y < HOOGTE - 25 then
 			task.spawn(naarBuiten)
 		end
 	end
