@@ -2877,12 +2877,12 @@ Autos.KLEUREN = {
 -- wiel = doorsnede van de wielen, as = afstand van wiel tot voor/achterkant, cabH/cabL/cabZ = de cabine
 -- (hoogte, lengte, plek), ruitV/ruitA = schuine voor- en achterruit, kleuren = welke lakkleuren passen.
 local MODELLEN = {
-	hatchback = { naam = "Hatchback", L = 4.8, W = 2.6, vrij = 0.55, romp = 1.1, wiel = 1.35, as = 0.95, cabH = 1.6, cabL = 2.1, cabZ = 0.75, ruitV = 0.9, ruitA = 0.35, deuren = 2 },
-	sedan = { naam = "Sedan", L = 5.6, W = 2.7, vrij = 0.5, romp = 1.0, wiel = 1.35, as = 1.1, cabH = 1.75, cabL = 2.0, cabZ = 0.3, ruitV = 1.0, ruitA = 0.8, deuren = 4 },
+	hatchback = { naam = "Hatchback", L = 4.8, W = 2.6, vrij = 0.55, romp = 1.1, wiel = 1.35, as = 0.95, cabH = 1.7, cabL = 2.1, cabZ = 0.75, ruitV = 0.9, ruitA = 0.35, deuren = 2 },
+	sedan = { naam = "Sedan", L = 5.6, W = 2.7, vrij = 0.5, romp = 1.0, wiel = 1.35, as = 1.1, cabH = 1.85, cabL = 2.0, cabZ = 0.3, ruitV = 1.0, ruitA = 0.8, deuren = 4 },
 	suv = { naam = "SUV", L = 5.6, W = 2.9, vrij = 0.8, romp = 1.35, wiel = 1.75, as = 1.15, cabH = 1.7, cabL = 3.0, cabZ = 0.55, ruitV = 0.8, ruitA = 0.3, deuren = 4, suv = true },
 	sport = { naam = "Sportauto", L = 5.4, W = 2.8, vrij = 0.35, romp = 0.8, wiel = 1.3, as = 1.0, cabH = 0.7, cabL = 1.5, cabZ = 0.6, ruitV = 1.1, ruitA = 0, deuren = 2, sport = true, cabrio = true, kleuren = { 1, 7, 10, 4, 8, 2, 5 } },
 	busje = { naam = "Busje", L = 6.4, W = 2.9, vrij = 0.6, romp = 1.2, wiel = 1.45, as = 1.15, cabH = 1.7, cabL = 4.6, cabZ = 0.9, ruitV = 0.9, ruitA = 0, busje = true, kleuren = { 3, 6, 11, 7, 2 } },
-	taxi = { naam = "Taxi", L = 5.6, W = 2.7, vrij = 0.5, romp = 1.0, wiel = 1.35, as = 1.1, cabH = 1.75, cabL = 2.0, cabZ = 0.3, ruitV = 1.0, ruitA = 0.8, deuren = 4, taxi = true, kleuren = { 7 } },
+	taxi = { naam = "Taxi", L = 5.6, W = 2.7, vrij = 0.5, romp = 1.0, wiel = 1.35, as = 1.1, cabH = 1.85, cabL = 2.0, cabZ = 0.3, ruitV = 1.0, ruitA = 0.8, deuren = 4, taxi = true, kleuren = { 7 } },
 	ijs = { naam = "IJscowagen", L = 6.4, W = 2.9, vrij = 0.6, romp = 1.2, wiel = 1.45, as = 1.15, cabH = 1.7, cabL = 4.6, cabZ = 0.9, ruitV = 0.9, ruitA = 0, busje = true, ijs = true, kleuren = { 5, 12, 3 } },
 	pizza = { naam = "Pizzabusje", L = 6.4, W = 2.9, vrij = 0.6, romp = 1.2, wiel = 1.45, as = 1.15, cabH = 1.7, cabL = 4.6, cabZ = 0.9, ruitV = 0.9, ruitA = 0, busje = true, pizza = true, kleuren = { 1, 3, 10 } },
 }
@@ -2932,7 +2932,7 @@ end
 -- In Roblox Studio gemeten: als je zit, is de bovenkant van je hoofd 2,4 en van je haar ongeveer 2,55 studs
 -- boven het midden van de stoel. Hoe groot de auto ook is, de stoel staat zo laag dat je hoofd onder het dak blijft.
 local HOOFD = 2.55 -- hoofd + haar
-local MARGE = 0.1
+local MARGE = 0.2
 
 -- Hoogte van de binnenkant van het dak (boven het wegdek): het hoofd van de bestuurder moet hieronder.
 -- Een cabrio heeft geen dak.
