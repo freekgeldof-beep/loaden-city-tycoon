@@ -95,7 +95,9 @@ local function button(parent, size, text: string, color: Color3)
 	return b
 end
 
-local top = panel(gui, UDim2.fromOffset(340, 138), UDim2.fromOffset(12, 12))
+-- Rechtsboven: linksboven ligt het chatvenster van Roblox eroverheen.
+local top = panel(gui, UDim2.fromOffset(340, 138), UDim2.new(1, -12, 0, 12))
+top.AnchorPoint = Vector2.new(1, 0)
 local coinsLabel = label(top, UDim2.new(1, -20, 0, 32), UDim2.fromOffset(12, 6), 26)
 local cityLabel = label(top, UDim2.new(1, -20, 0, 22), UDim2.fromOffset(12, 40), 16)
 local incomeLabel = label(top, UDim2.new(1, -20, 0, 22), UDim2.fromOffset(12, 64), 16)

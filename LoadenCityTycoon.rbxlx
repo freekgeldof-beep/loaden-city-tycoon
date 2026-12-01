@@ -9216,7 +9216,9 @@ local function button(parent, size, text: string, color: Color3)
 	return b
 end
 
-local top = panel(gui, UDim2.fromOffset(340, 138), UDim2.fromOffset(12, 12))
+-- Rechtsboven: linksboven ligt het chatvenster van Roblox eroverheen.
+local top = panel(gui, UDim2.fromOffset(340, 138), UDim2.new(1, -12, 0, 12))
+top.AnchorPoint = Vector2.new(1, 0)
 local coinsLabel = label(top, UDim2.new(1, -20, 0, 32), UDim2.fromOffset(12, 6), 26)
 local cityLabel = label(top, UDim2.new(1, -20, 0, 22), UDim2.fromOffset(12, 40), 16)
 local incomeLabel = label(top, UDim2.new(1, -20, 0, 22), UDim2.fromOffset(12, 64), 16)
@@ -10902,8 +10904,9 @@ local muteKnop = Instance.new("TextButton")
 muteKnop.Name = "GeluidAanUit"
 muteKnop:SetAttribute("GeenKlik", true)
 muteKnop.Size = UDim2.fromOffset(48, 48)
--- Naast het muntenpaneel linksboven (rechtsboven staat de spelerslijst van Roblox)
-muteKnop.Position = UDim2.fromOffset(362, 12)
+-- Links naast het muntenpaneel rechtsboven (linksboven ligt de chat eroverheen)
+muteKnop.AnchorPoint = Vector2.new(1, 0)
+muteKnop.Position = UDim2.new(1, -12 - 340 - 10, 0, 12)
 muteKnop.BackgroundColor3 = Color3.fromRGB(255, 217, 15)
 muteKnop.TextSize = 26
 muteKnop.Font = Enum.Font.FredokaOne

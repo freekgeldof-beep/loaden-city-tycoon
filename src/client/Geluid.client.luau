@@ -234,8 +234,9 @@ local muteKnop = Instance.new("TextButton")
 muteKnop.Name = "GeluidAanUit"
 muteKnop:SetAttribute("GeenKlik", true)
 muteKnop.Size = UDim2.fromOffset(48, 48)
--- Naast het muntenpaneel linksboven (rechtsboven staat de spelerslijst van Roblox)
-muteKnop.Position = UDim2.fromOffset(362, 12)
+-- Links naast het muntenpaneel rechtsboven (linksboven ligt de chat eroverheen)
+muteKnop.AnchorPoint = Vector2.new(1, 0)
+muteKnop.Position = UDim2.new(1, -12 - 340 - 10, 0, 12)
 muteKnop.BackgroundColor3 = Color3.fromRGB(255, 217, 15)
 muteKnop.TextSize = 26
 muteKnop.Font = Enum.Font.FredokaOne
